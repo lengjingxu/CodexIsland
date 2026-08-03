@@ -1,0 +1,92 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+public final class WindowManager: NSObject {
+    public static let shared = WindowManager()
+
+    public var window: NSPanel?
+
+    public func setupNotchWindow() {
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 36),
+            styleMask: [.borderless, .nonactivatingPanel, .utilityWindow],
+            backing: .buffered,
+            defer: false
+        )
+
+        panel.isFloatingPanel = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.ignoresMouseEvents = false
+        panel.acceptsMouseMovedEvents = true
+
+        let hostingView = NSHostingView(rootView: DynamicIslandView())
+        panel.contentView = hostingView
+
+        self.window = panel
+        repositionWindow(isExpanded: false)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(screenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+
+        panel.orderFrontRegardless()
+    }
+
+    @objc private func screenParametersChanged() {
+        repositionWindow(isExpanded: SessionStateStore.shared.isExpanded)
+    }
+
+    public func targetScreen() -> NSScreen {
+        let mode = SessionStateStore.shared.displayTargetMode
+
+        switch mode {
+        case .activeMouse:
+            let mouseLocation = NSEvent.mouseLocation
+            if let screenUnderMouse = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) {
+                return screenUnderMouse
+            }
+            return NSScreen.main ?? NSScreen.screens.first!
+
+        case .builtIn:
+            if let builtIn = NSScreen.screens.first(where: { screen in
+                if #available(macOS 12.0, *) {
+                    return screen.safeAreaInsets.top > 20
+                }
+                return false
+            }) {
+                return builtIn
+            }
+            return NSScreen.screens.first ?? NSScreen.main!
+
+        case .primaryScreen:
+            return NSScreen.screens.first ?? NSScreen.main!
+        }
+    }
+
+    public func repositionWindow(isExpanded: Bool) {
+        guard let window = window else { return }
+        let screen = targetScreen()
+
+        let screenFrame = screen.frame
+        let width: CGFloat = isExpanded ? 340 : 220
+        let height: CGFloat = isExpanded ? 320 : 36
+
+        let xPos = screenFrame.midX - (width / 2.0)
+        let yPos = screenFrame.maxY - height
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.25
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            window.animator().setFrame(NSRect(x: xPos, y: yPos, width: width, height: height), display: true)
+        }
+    }
+}
