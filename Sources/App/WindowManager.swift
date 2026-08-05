@@ -81,7 +81,14 @@ public final class WindowManager: NSObject {
         let height: CGFloat = isExpanded ? 190 : 36
 
         let xPos = screenFrame.midX - (width / 2.0)
-        let yPos = screenFrame.maxY - height
+        // `screenFrame.maxY - height` puts a borderless panel directly inside
+        // the physical top edge. On a MacBook with a camera notch, that can
+        // place the whole island behind the notch/menu-bar mask. Keep the
+        // island below the notch's safe-area inset so its text remains visible
+        // while preserving the centered dynamic-island shape.
+        let notchInset = max(screen.safeAreaInsets.top, 0)
+        let topClearance: CGFloat = notchInset > 0 ? notchInset + 6 : 0
+        let yPos = screenFrame.maxY - topClearance - height
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.25
