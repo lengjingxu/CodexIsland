@@ -25,6 +25,7 @@ CodexIsland 不重新实现 Codex 的任务聊天客户端，不提供任务内 
 - 🗂️ **跨项目任务看板**：查看任务目标、状态、阻塞、结果、关联会话和 Commit/PR/部署/线上验证证据。
 - 🔎 **任务会话导航**：任务和 Codex 会话保持独立，点击关联会话即可进入原生 Codex。
 - 🎭 **TalkHead 扩展接口**：Agent 对话使用标准化事件流，为语音、头像、表情和动画保留扩展点。
+- 🎙️ **Agent 实时语音**：通过 DashScope Qwen3-ASR-Flash-Realtime WebSocket 实时转写，使用 DashScope HTTPS TTS 播放；不调用本地 `bl`，不上传语音文件。
 - 📊 **CPA 真实用量与重置倒计时**：直连 CPA 服务节点，解析官方 ChatGPT `/wham/usage` 剩余额度百分比、5小时/7天重置倒计时及用户 Key 状态。
 - ⚡ **后台低占用与 5 分钟轮询**：优化轮询间隔为 5 分钟 1 次，支持手动点击一键刷新与可视化参数配置 (`Base URL` / `Management Key`)。
 - 🔐 **快捷键确认授权 (Y / N)**：收到 Codex 命令行敏感操作请求（如 `git push`、`rm`）时，弹出浮层并伴随 macOS 提示音，支持 `Y` (允许) / `N` (拒绝) 键盘一键授权。
@@ -92,6 +93,13 @@ CODEX_EXECUTABLE=/opt/homebrew/bin/codex
 CODEXISLAND_MANAGER_SESSION_ID=<固定的管家 Thread ID>
 CODEXISLAND_MANAGER_PROJECT=/path/to/manager/project
 CODEXISLAND_TASK_DB=~/Library/Application Support/CodexIsland/tasks.sqlite3
+DASHSCOPE_API_KEY=<从环境变量读取，不提交>
+DASHSCOPE_WORKSPACE_ID=<实时 ASR 所属 Workspace ID>
+DASHSCOPE_REGION=cn-beijing
+DASHSCOPE_ASR_MODEL=qwen3-asr-flash-realtime
+DASHSCOPE_ASR_MODE=server_vad
+DASHSCOPE_TTS_MODEL=cosyvoice-v3-flash
+DASHSCOPE_TTS_VOICE=longxiaochun_v3
 ```
 
 未配置 `CODEXISLAND_MANAGER_SESSION_ID` 时，工作台会显示明确错误，不会自动切换到其他 Codex 会话。
@@ -104,7 +112,9 @@ swift test
 ./Scripts/package-app.sh
 ```
 
-测试使用脱敏 App Server fixture、mock Agent 和 mock 语音供应商，不需要真实 API Key。
+自动化测试使用脱敏 App Server fixture、mock Agent 和 mock 语音供应商，不需要真实 API Key。
+真实语音验收需要可用的 `DASHSCOPE_API_KEY` 和对应 Workspace 权限；应用不会用本地
+客户端或其他服务静默替代网络语音链路。
 
 ---
 
