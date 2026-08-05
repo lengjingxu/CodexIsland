@@ -13,6 +13,7 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
     private var sessionReader: CodexSessionReader?
     private var refreshTimer: Timer?
     private var configuration = CodexIslandConfiguration.current
+    private var managerResolution: CodexManagerSessionResolution?
     private var managerResumed = false
     private var currentAgentTurnId: String?
     private var eventContinuations: [UUID: AsyncStream<AgentChatEvent>.Continuation] = [:]
@@ -41,6 +42,7 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
         refreshTimer = nil
         connection?.stop()
         connection = nil
+        managerResolution = nil
         managerResumed = false
         connectionState = "stopped"
     }
@@ -50,6 +52,11 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
         guard !trimmed.isEmpty else {
             throw CodexAppServerError.configuration("管家 managerSessionId 不能为空。")
         }
+        if let boundSessionId = managerResolution?.sessionId, boundSessionId != trimmed {
+            throw CodexAppServerError.configuration(
+                "CodexIsland 已绑定管家会话 \(boundSessionId)，不会自动切换到 \(trimmed)。"
+            )
+        }
         configuration = CodexIslandConfiguration.current
         configuration.managerSessionId = trimmed
         try await connectToServer()
@@ -58,25 +65,16 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
     /// Resolve the fixed manager session: validate a configured ID, or create
     /// one dedicated manager project/thread when none is configured.
     public func ensureManagerSession() async throws -> CodexManagerSessionResolution {
+        if let managerResolution {
+            return managerResolution
+        }
         configuration = CodexIslandConfiguration.current
         try await connectToServer()
+        if let managerResolution {
+            return managerResolution
+        }
         let connection = try requireConnection()
-        let provisioner = CodexManagerSessionProvisioner(
-            connection: connection,
-            configuration: configuration
-        )
-        let resolution = try await provisioner.resolve()
-        configuration.managerSessionId = resolution.sessionId
-        if let projectPath = resolution.projectPath {
-            configuration.managerProjectPath = projectPath
-        }
-        if resolution.wasCreated, let projectPath = resolution.projectPath {
-            CodexIslandConfiguration.persistManagerSession(
-                id: resolution.sessionId,
-                projectPath: projectPath
-            )
-        }
-        return resolution
+        return try await provisionManagerSession(using: connection)
     }
 
     private func connectToServer() async throws {
@@ -139,9 +137,52 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
             throw error
         }
         appServerConnection.notify(method: "initialized")
+
+        do {
+            _ = try await provisionManagerSession(using: appServerConnection)
+        } catch {
+            appServerConnection.stop()
+            connection = nil
+            sessionReader = nil
+            managerResolution = nil
+            connectionState = "error"
+            lastError = error.localizedDescription
+            throw error
+        }
+
         connectionState = "connected"
         fetchThreads()
         startRefreshTimer()
+    }
+
+    private func provisionManagerSession(
+        using connection: CodexAppServerConnection
+    ) async throws -> CodexManagerSessionResolution {
+        if let managerResolution {
+            return managerResolution
+        }
+
+        let resolution = try await CodexManagerSessionProvisioner(
+            connection: connection,
+            configuration: configuration
+        ).resolve()
+        configuration.managerSessionId = resolution.sessionId
+        if let projectPath = resolution.projectPath {
+            configuration.managerProjectPath = projectPath
+        }
+        managerResolution = resolution
+
+        if resolution.wasCreated, let projectPath = resolution.projectPath {
+            CodexIslandConfiguration.persistManagerSession(
+                id: resolution.sessionId,
+                projectPath: projectPath
+            )
+            print(
+                "[CodexIsland] 已创建默认管家项目：\(projectPath)；" +
+                "CODEXISLAND_MANAGER_SESSION_ID=\(resolution.sessionId)"
+            )
+        }
+        return resolution
     }
 
     public func fetchThreads() {
@@ -256,10 +297,10 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
     }
 
     private func requireManagerSessionID() throws -> String {
-        guard let sessionId = configuration.managerSessionId,
-              !sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let sessionId = normalized(configuration.managerSessionId) else {
             throw CodexAppServerError.configuration(
-                "尚未配置管家 managerSessionId。请设置 CODEXISLAND_MANAGER_SESSION_ID 或 CodexIsland 设置。"
+                "尚未绑定管家 managerSessionId。请设置 CODEXISLAND_MANAGER_SESSION_ID，" +
+                "或重新启动 CodexIsland 让它创建默认管家会话。"
             )
         }
         return sessionId
@@ -455,5 +496,11 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
             if let string = pair.value as? String { result[pair.key] = string }
             else if let number = pair.value as? NSNumber { result[pair.key] = number.stringValue }
         }
+    }
+
+    private func normalized(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
