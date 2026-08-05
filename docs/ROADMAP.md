@@ -28,8 +28,11 @@
 - 增加状态对账和事件去重。
 - 补充任务完成验收门禁。
 
-## Phase 5 - TalkHead
+## Phase 5 - 语音和 TalkHead
 
 - 使用 `AgentChatEvent` 接入语音和头像状态。
+- 在官方实时 ASR/TTS 契约验证通过后接入阿里云适配器。
+- 默认按住说话，用户新输入立即打断 TTS 和当前 Agent turn。
+- API Key 只保存在 macOS Keychain。
 - 增加 Agent 思考、回复、工具调用和等待状态动画。
 - 保持任务内 Codex 对话仍由原生 Codex 承担。

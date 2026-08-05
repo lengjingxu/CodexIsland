@@ -42,6 +42,7 @@ CodexIsland 不重新实现 Codex 的任务聊天客户端，不提供任务内 
 - [领域模型](docs/DOMAIN_MODEL.md)
 - [Agent 职责契约](docs/AGENT_CONTRACT.md)
 - [Agent 对话集成](docs/AGENT_CHAT_INTEGRATION.md)
+- [Agent 语音集成边界](docs/VOICE_INTEGRATION.md)
 - [任务会话集成](docs/TASK_SESSION_INTEGRATION.md)
 - [数据存储](docs/DATA_STORAGE.md)
 - [验收标准](docs/ACCEPTANCE.md)
@@ -83,6 +84,27 @@ open .build/CodexIsland.app
 ```text
 ~/Library/Application Support/CodexIsland/tasks.sqlite3
 ```
+
+可用环境变量：
+
+```text
+CODEX_EXECUTABLE=/opt/homebrew/bin/codex
+CODEXISLAND_MANAGER_SESSION_ID=<固定的管家 Thread ID>
+CODEXISLAND_MANAGER_PROJECT=/path/to/manager/project
+CODEXISLAND_TASK_DB=~/Library/Application Support/CodexIsland/tasks.sqlite3
+```
+
+未配置 `CODEXISLAND_MANAGER_SESSION_ID` 时，工作台会显示明确错误，不会自动切换到其他 Codex 会话。
+
+## 🧪 验证
+
+```bash
+swift build
+swift test
+./Scripts/package-app.sh
+```
+
+测试使用脱敏 App Server fixture、mock Agent 和 mock 语音供应商，不需要真实 API Key。
 
 ---
 

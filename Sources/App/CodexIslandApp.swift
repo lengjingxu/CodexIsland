@@ -37,13 +37,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // 4. 任务列表：直接与 codex app-server 官方 JSON-RPC 接口交互获取任务列表
         CodexAppServerClient.shared.start()
 
-        // 5. 挂载贴合 Mac 刘海的灵动岛浮窗
+        // 5. 本机任务库：只读投影，工作台和灵动岛共享最新摘要
+        TaskStoreReader.shared.startAutoRefresh()
+
+        // 6. 挂载贴合 Mac 刘海的灵动岛浮窗
         WindowManager.shared.setupNotchWindow()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         LocalIPCServer.shared.stop()
         CodexAppServerClient.shared.stop()
+        TaskStoreReader.shared.stopAutoRefresh()
         CPAClient.shared.stopPolling()
 
         if lockFD >= 0 {

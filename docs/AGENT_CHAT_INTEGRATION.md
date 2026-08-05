@@ -80,3 +80,24 @@ voiceOutputStarted
 avatarStateChanged
 emotionChanged
 ```
+
+## 8. 语音边界
+
+语音只属于 AgentConversation，不属于任何 TaskSession。语音编排遵循：
+
+```text
+ASR final transcript
+  -> AgentChatTransport.sendMessage
+  -> Agent message stream
+  -> messageCompleted
+  -> TTS synthesize and play
+```
+
+用户开始下一轮说话时，必须先停止 TTS；如果 Agent 仍在生成，则调用
+`cancelCurrentTurn()`。原始音频不写入 SQLite 或磁盘，只保留最终转写文本和
+Agent 消息。
+
+当前仓库已提供 `VoiceInputTransport`、`VoiceOutputTransport`、原生麦克风/播放
+边界、语音状态机和 TalkHead 事件层。阿里云实时 ASR 的 WebSocket、VAD、partial/final
+事件契约尚未完成官方验证，因此 `AliyunRealtimeASRClient` 和 `AliyunTTSClient`
+会明确报告阻塞，不发送猜测协议，也不静默替换成本地服务。
