@@ -151,7 +151,7 @@ public final class TaskStoreReader: ObservableObject {
     }
 
     public func sessions(for taskId: String) -> [StoredTaskSession] {
-        sessions.filter { $0.taskId == taskId || $0.relation != nil && $0.taskId == taskId }
+        sessions.filter { $0.taskId == taskId }
     }
 
     public func evidence(for taskId: String) -> [StoredEvidence] {
@@ -238,7 +238,8 @@ public final class TaskStoreReader: ObservableObject {
         try query(
             database,
             sql: """
-            SELECT s.session_id, s.codex_thread_id, s.project_id, s.task_id,
+            SELECT s.session_id, s.codex_thread_id, s.project_id,
+                   COALESCE(s.task_id, l.task_id),
                    s.role, s.status, COALESCE(s.title, ''), COALESCE(s.workspace, ''),
                    COALESCE(s.deep_link, ''), s.summary, s.last_event_at,
                    l.relation, l.is_primary

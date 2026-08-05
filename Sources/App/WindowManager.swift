@@ -77,8 +77,8 @@ public final class WindowManager: NSObject {
         let screen = targetScreen()
 
         let screenFrame = screen.frame
-        let width: CGFloat = isExpanded ? 340 : 220
-        let height: CGFloat = isExpanded ? 320 : 36
+        let width: CGFloat = isExpanded ? 310 : 220
+        let height: CGFloat = isExpanded ? 190 : 36
 
         let xPos = screenFrame.midX - (width / 2.0)
         let yPos = screenFrame.maxY - height
