@@ -1,6 +1,9 @@
 import Foundation
 
 public struct CodexIslandConfiguration: Codable, Equatable {
+    public static let managerSessionDefaultsKey = "codex.managerSessionId"
+    public static let managerProjectDefaultsKey = "codex.managerProjectPath"
+
     public var codexExecutablePath: String?
     public var managerSessionId: String?
     public var managerProjectPath: String?
@@ -22,15 +25,43 @@ public struct CodexIslandConfiguration: Codable, Equatable {
         var configuration = CodexIslandConfiguration()
         let defaults = UserDefaults.standard
 
-        configuration.codexExecutablePath = ProcessInfo.processInfo.environment["CODEX_EXECUTABLE"]
+        configuration.codexExecutablePath = nonEmptyEnvironmentValue("CODEX_EXECUTABLE")
             ?? defaults.string(forKey: "codex.executablePath")
-        configuration.managerSessionId = ProcessInfo.processInfo.environment["CODEXISLAND_MANAGER_SESSION_ID"]
-            ?? defaults.string(forKey: "codex.managerSessionId")
-        configuration.managerProjectPath = ProcessInfo.processInfo.environment["CODEXISLAND_MANAGER_PROJECT"]
-            ?? defaults.string(forKey: "codex.managerProjectPath")
-        configuration.taskDatabasePath = ProcessInfo.processInfo.environment["CODEXISLAND_TASK_DB"]
+        configuration.managerSessionId = nonEmptyEnvironmentValue("CODEXISLAND_MANAGER_SESSION_ID")
+            ?? defaults.string(forKey: managerSessionDefaultsKey)
+        configuration.managerProjectPath = nonEmptyEnvironmentValue("CODEXISLAND_MANAGER_PROJECT")
+            ?? defaults.string(forKey: managerProjectDefaultsKey)
+        configuration.taskDatabasePath = nonEmptyEnvironmentValue("CODEXISLAND_TASK_DB")
             ?? defaults.string(forKey: "codex.taskDatabasePath")
         return configuration
+    }
+
+    /// The manager project is a real Codex project in the sense that it is a
+    /// dedicated working directory passed to `thread/start`. It is kept out
+    /// of the user's code repositories by default.
+    public static var defaultManagerProjectURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/CodexIsland/ManagerProject")
+    }
+
+    public var resolvedManagerProjectURL: URL {
+        if let managerProjectPath, !managerProjectPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return URL(fileURLWithPath: NSString(string: managerProjectPath).expandingTildeInPath)
+        }
+        return Self.defaultManagerProjectURL
+    }
+
+    public static func persistManagerSession(id: String, projectPath: String) {
+        let defaults = UserDefaults.standard
+        defaults.set(id, forKey: managerSessionDefaultsKey)
+        defaults.set(projectPath, forKey: managerProjectDefaultsKey)
+        defaults.synchronize()
+    }
+
+    private static func nonEmptyEnvironmentValue(_ key: String) -> String? {
+        guard let value = ProcessInfo.processInfo.environment[key] else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     public var resolvedExecutableURL: URL? {

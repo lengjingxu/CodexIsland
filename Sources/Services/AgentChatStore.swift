@@ -43,17 +43,10 @@ public final class AgentChatStore: ObservableObject {
     }
 
     public func connectAndRestore() async {
-        let configuration = CodexIslandConfiguration.current
-        guard let managerSessionId = configuration.managerSessionId,
-              !managerSessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            connectionState = "未配置管家会话"
-            errorMessage = "请设置 CODEXISLAND_MANAGER_SESSION_ID。CodexIsland 不会自动切换到其他会话。"
-            return
-        }
-
         connectionState = "连接中"
         errorMessage = nil
         do {
+            let managerSessionId = try await resolveManagerSessionId()
             try await transport.connect(managerSessionId: managerSessionId)
             connectionState = "已连接"
             await restoreHistory()
@@ -61,6 +54,26 @@ public final class AgentChatStore: ObservableObject {
             connectionState = "连接失败"
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func resolveManagerSessionId() async throws -> String {
+        let configuration = CodexIslandConfiguration.current
+        if let managerSessionId = configuration.managerSessionId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !managerSessionId.isEmpty {
+            return managerSessionId
+        }
+
+        // Only the production app-server transport can create the fixed manager
+        // project/thread. Other transports must still receive an explicit ID.
+        guard let client = transport as? CodexAppServerClient else {
+            throw CodexAppServerError.configuration(
+                "请设置 CODEXISLAND_MANAGER_SESSION_ID。CodexIsland 不会自动切换到其他会话。"
+            )
+        }
+
+        let resolution = try await client.ensureManagerSession()
+        return resolution.sessionId
     }
 
     public func restoreHistory() async {

@@ -55,6 +55,30 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
         try await connectToServer()
     }
 
+    /// Resolve the fixed manager session: validate a configured ID, or create
+    /// one dedicated manager project/thread when none is configured.
+    public func ensureManagerSession() async throws -> CodexManagerSessionResolution {
+        configuration = CodexIslandConfiguration.current
+        try await connectToServer()
+        let connection = try requireConnection()
+        let provisioner = CodexManagerSessionProvisioner(
+            connection: connection,
+            configuration: configuration
+        )
+        let resolution = try await provisioner.resolve()
+        configuration.managerSessionId = resolution.sessionId
+        if let projectPath = resolution.projectPath {
+            configuration.managerProjectPath = projectPath
+        }
+        if resolution.wasCreated, let projectPath = resolution.projectPath {
+            CodexIslandConfiguration.persistManagerSession(
+                id: resolution.sessionId,
+                projectPath: projectPath
+            )
+        }
+        return resolution
+    }
+
     private func connectToServer() async throws {
         if connection != nil, connectionState == "connected" {
             connectionState = "connected"
