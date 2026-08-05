@@ -1,0 +1,18 @@
+{
+  "taskId": "task_example_payment_shipping",
+  "projectId": "wardrobe-atelier",
+  "title": "修复支付回调后的自动发货",
+  "goal": "确认支付回调、发货任务和失败重试链路在生产环境可用。",
+  "status": "verifying",
+  "priority": "high",
+  "acceptanceCriteria": [
+    "支付回调能够创建发货任务",
+    "失败任务能够被重试",
+    "生产线上存在对应的验证证据"
+  ],
+  "result": "代码和部署已完成，等待订单级线上验证。",
+  "nextAction": "补充一条真实订单链路的验证记录。",
+  "createdAt": "2026-08-05T08:00:00+00:00",
+  "updatedAt": "2026-08-05T09:30:00+00:00",
+  "completedAt": null
+}
