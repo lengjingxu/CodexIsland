@@ -9,6 +9,7 @@ public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
     private var process: Process?
     private var inputPipe: Pipe?
     private var outputPipe: Pipe?
+    private var errorPipe: Pipe?
     private var decoder = CodexNDJSONDecoder()
     private var nextRequestId = 1
     private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
@@ -36,11 +37,12 @@ public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
         process.arguments = ["app-server", "--listen", "stdio://"]
         let input = Pipe()
         let output = Pipe()
+        let error = Pipe()
         decoder = CodexNDJSONDecoder()
         nextRequestId = 1
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = Pipe()
+        process.standardError = error
 
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -48,6 +50,10 @@ public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
             self?.queue.async { [weak self] in
                 self?.consume(data: data)
             }
+        }
+        // Drain stderr so large app-server logs cannot fill the pipe and block RPC.
+        error.fileHandleForReading.readabilityHandler = { handle in
+            _ = handle.availableData
         }
         process.terminationHandler = { [weak self] process in
             self?.queue.async { [weak self] in
@@ -59,14 +65,17 @@ public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
         self.process = process
         self.inputPipe = input
         self.outputPipe = output
+        self.errorPipe = error
     }
 
     public func stop() {
         queue.sync {
             isStopping = true
             outputPipe?.fileHandleForReading.readabilityHandler = nil
+            errorPipe?.fileHandleForReading.readabilityHandler = nil
             inputPipe = nil
             outputPipe = nil
+            errorPipe = nil
             if let process, process.isRunning {
                 process.terminate()
             }

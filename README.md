@@ -102,7 +102,12 @@ DASHSCOPE_TTS_MODEL=cosyvoice-v3-flash
 DASHSCOPE_TTS_VOICE=longxiaochun_v3
 ```
 
-未配置 `CODEXISLAND_MANAGER_SESSION_ID` 时，工作台会显示明确错误，不会自动切换到其他 Codex 会话。
+管家会话绑定规则：
+
+- 配置了 `CODEXISLAND_MANAGER_SESSION_ID` 时，固定使用该会话；无效时明确报错，不会自动切换到其他会话。
+- 未配置时，应用启动会在 `~/Library/Application Support/CodexIsland/ManagerProject` 创建专用管家项目和长期线程，并把 session ID 持久化到本机 UserDefaults。
+- 创建后会在控制台输出 `CODEXISLAND_MANAGER_SESSION_ID=<generated-session-id>`，方便复用。
+- `DASHSCOPE_API_KEY` 仅用于管家 Agent 的网络语音链路（Qwen3-ASR-Flash-Realtime + TTS），只从环境变量读取，不写入代码、日志或 SQLite。
 
 ## 🧪 验证
 
