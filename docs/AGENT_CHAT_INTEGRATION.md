@@ -107,3 +107,14 @@ ASR 的 partial 事件来自 `conversation.item.input_audio_transcription.text`�
 服务端返回的 `text` 和 `stash` 拼接；final 事件来自
 `conversation.item.input_audio_transcription.completed`。客户端在收到
 `session.finished` 后才关闭 WebSocket。
+
+## 管家会话解析
+
+连接顺序：
+
+1. 优先使用环境变量 `CODEXISLAND_MANAGER_SESSION_ID` 或本机 UserDefaults 中的固定会话 ID。
+2. 若已配置会话 ID，只校验并恢复该会话；不可用时返回明确错误，不搜索替代会话。
+3. 若未配置会话 ID，在 `~/Library/Application Support/CodexIsland/ManagerProject` 创建专用管家项目和长期线程，并把新会话 ID 写回本机配置。
+
+真实会话 ID 与 API Key 不得提交到 Git。
+
