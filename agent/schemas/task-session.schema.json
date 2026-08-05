@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codexisland.local/schema/task-session.json",
+  "title": "CodexIsland Task Session",
+  "type": "object",
+  "required": ["sessionId", "codexThreadId", "taskId", "role", "status"],
+  "properties": {
+    "sessionId": { "type": "string", "minLength": 1 },
+    "codexThreadId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "role": { "enum": ["analysis", "implementation", "review", "deployment", "verification"] },
+    "status": { "type": "string" },
+    "workspace": { "type": ["string", "null"] },
+    "deepLink": { "type": ["string", "null"], "pattern": "^codex://threads/" },
+    "summary": { "type": ["string", "null"] },
+    "startedAt": { "type": ["string", "null"], "format": "date-time" },
+    "lastEventAt": { "type": ["string", "null"], "format": "date-time" },
+    "endedAt": { "type": ["string", "null"], "format": "date-time" }
+  },
+  "additionalProperties": true
+}

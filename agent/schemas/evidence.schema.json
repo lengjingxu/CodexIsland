@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codexisland.local/schema/evidence.json",
+  "title": "CodexIsland Evidence",
+  "type": "object",
+  "required": ["evidenceId", "taskId", "kind", "summary"],
+  "properties": {
+    "evidenceId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "sessionId": { "type": ["string", "null"] },
+    "kind": { "enum": ["commit", "pull_request", "test", "deployment", "migration", "runtime", "log", "screenshot", "document"] },
+    "reference": { "type": ["string", "null"] },
+    "summary": { "type": "string", "minLength": 1 },
+    "verifiedAt": { "type": ["string", "null"], "format": "date-time" },
+    "source": { "type": ["string", "null"] }
+  },
+  "additionalProperties": true
+}

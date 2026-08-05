@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codexisland.local/schema/agent-conversation.json",
+  "title": "CodexIsland Agent Conversation",
+  "type": "object",
+  "required": ["conversationId", "codexThreadId", "role", "status"],
+  "properties": {
+    "conversationId": { "type": "string", "minLength": 1 },
+    "codexThreadId": { "type": "string", "minLength": 1 },
+    "projectId": { "type": ["string", "null"] },
+    "role": { "const": "manager" },
+    "status": { "type": "string" },
+    "lastMessageAt": { "type": ["string", "null"], "format": "date-time" },
+    "lastEventAt": { "type": ["string", "null"], "format": "date-time" }
+  },
+  "additionalProperties": true
+}

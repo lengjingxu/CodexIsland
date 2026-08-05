@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codexisland.local/schema/task.json",
+  "title": "CodexIsland Task",
+  "type": "object",
+  "required": ["taskId", "projectId", "title", "goal", "status", "acceptanceCriteria"],
+  "properties": {
+    "taskId": { "type": "string", "minLength": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "goal": { "type": "string", "minLength": 1 },
+    "status": {
+      "type": "string",
+      "enum": ["inbox", "planning", "running", "waiting_user", "blocked", "verifying", "completed", "partial", "failed", "cancelled", "archived"]
+    },
+    "priority": { "type": "string" },
+    "acceptanceCriteria": { "type": "array", "items": { "type": "string" } },
+    "result": { "type": ["string", "null"] },
+    "nextAction": { "type": ["string", "null"] },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "completedAt": { "type": ["string", "null"], "format": "date-time" }
+  },
+  "additionalProperties": true
+}
