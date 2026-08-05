@@ -1,0 +1,572 @@
+import Foundation
+import SQLite3
+
+public struct TaskBoardBootstrapReport: Equatable, Sendable {
+    public let importedTasks: Int
+    public let importedSessions: Int
+    public let skippedSessions: Int
+    public let databasePath: String
+
+    public init(importedTasks: Int, importedSessions: Int, skippedSessions: Int, databasePath: String) {
+        self.importedTasks = importedTasks
+        self.importedSessions = importedSessions
+        self.skippedSessions = skippedSessions
+        self.databasePath = databasePath
+    }
+}
+
+/// Initializes the local task board from current Codex threads.
+///
+/// This is app-side board hydration only. It does not send messages into any
+/// task Codex session. Writes stay compatible with `agent/tools/task_board.py`.
+public enum TaskBoardBootstrapper {
+    public static let initialImportDefaultsKey = "codex.taskBoard.initialImportCompleted"
+
+    public static func ensureDatabase(at databaseURL: URL = CodexIslandConfiguration.current.taskDatabaseURL) throws {
+        try TaskBoardSQLite.ensureSchema(at: databaseURL)
+    }
+
+    /// Import currently known Codex threads into the task board.
+    ///
+    /// - Parameter force: when false, still imports missing threads, but only
+    ///   logs first-run completion once.
+    @discardableResult
+    public static func importActiveThreads(
+        _ threads: [CodexThreadSummary],
+        managerSessionId: String?,
+        managerProjectPath: String? = CodexIslandConfiguration.current.managerProjectPath,
+        databaseURL: URL = CodexIslandConfiguration.current.taskDatabaseURL,
+        force: Bool = false
+    ) throws -> TaskBoardBootstrapReport {
+        try ensureDatabase(at: databaseURL)
+
+        let managerId = managerSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let managerProject = (managerProjectPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingThreadIds = try TaskBoardSQLite.existingCodexThreadIds(at: databaseURL)
+
+        var importedTasks = 0
+        var importedSessions = 0
+        var skipped = 0
+
+        // Prefer fresher threads and keep the first-open import bounded.
+        let candidates = threads
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(80)
+
+        for thread in candidates {
+            if let managerId, thread.id == managerId {
+                skipped += 1
+                continue
+            }
+            if !managerProject.isEmpty, thread.cwd == managerProject {
+                skipped += 1
+                continue
+            }
+            if thread.cwd.hasSuffix("/ManagerProject") || thread.cwd.hasSuffix("ManagerProject") {
+                skipped += 1
+                continue
+            }
+            if existingThreadIds.contains(thread.id) {
+                skipped += 1
+                continue
+            }
+
+            let projectId = projectId(for: thread.cwd)
+            let projectName = thread.workspaceName
+            let title = cleanedTitle(thread.displayName)
+            let goal = cleanedGoal(thread.preview, fallbackTitle: title)
+            let status = taskStatus(for: thread.status)
+            let role = sessionRole(for: thread)
+            let taskId = "task_\(stableToken(thread.id))"
+            let sessionId = "session_\(stableToken(thread.id))"
+            let summary = thread.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            do {
+                try TaskBoardSQLite.upsertImportedThread(
+                    databaseURL: databaseURL,
+                    projectId: projectId,
+                    projectName: projectName,
+                    rootPath: thread.cwd,
+                    taskId: taskId,
+                    title: title,
+                    goal: goal,
+                    status: status,
+                    sessionId: sessionId,
+                    codexThreadId: thread.id,
+                    role: role,
+                    sessionStatus: normalizeSessionStatus(thread.status),
+                    summary: summary.isEmpty ? nil : String(summary.prefix(500)),
+                    lastEventAt: thread.updatedAt
+                )
+                importedTasks += 1
+                importedSessions += 1
+            } catch {
+                CodexIslandFileLog.write(
+                    "task board skip thread \(thread.id): \(error.localizedDescription)"
+                )
+                skipped += 1
+            }
+        }
+
+        let defaults = UserDefaults.standard
+        if force || defaults.bool(forKey: initialImportDefaultsKey) == false {
+            defaults.set(true, forKey: initialImportDefaultsKey)
+            defaults.set(ISO8601DateFormatter().string(from: Date()), forKey: "codex.taskBoard.initialImportAt")
+        }
+
+        let report = TaskBoardBootstrapReport(
+            importedTasks: importedTasks,
+            importedSessions: importedSessions,
+            skippedSessions: skipped,
+            databasePath: databaseURL.path
+        )
+        CodexIslandFileLog.write(
+            "task board bootstrap importedTasks=\(report.importedTasks) importedSessions=\(report.importedSessions) skipped=\(report.skippedSessions)"
+        )
+        return report
+    }
+
+    private static func projectId(for cwd: String) -> String {
+        let path = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        if path.isEmpty {
+            return "project_unknown"
+        }
+        let base = URL(fileURLWithPath: path).lastPathComponent
+        let slug = base
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "-")
+            .replacingOccurrences(of: "/", with: "-")
+        return "project_\(slug)_\(stableToken(path).prefix(8))"
+    }
+
+    private static func cleanedTitle(_ value: String) -> String {
+        let firstLine = value.components(separatedBy: .newlines).first ?? value
+        let trimmed = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "未命名 Codex 会话" }
+        return String(trimmed.prefix(120))
+    }
+
+    private static func cleanedGoal(_ preview: String, fallbackTitle: String) -> String {
+        let trimmed = preview.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return "从活跃 Codex 会话初始化：\(fallbackTitle)"
+        }
+        return String(trimmed.prefix(800))
+    }
+
+    private static func taskStatus(for threadStatus: String) -> String {
+        switch threadStatus.lowercased() {
+        case "active", "running", "in_progress", "thinking", "executing", "processing":
+            return "running"
+        case "waiting", "waiting_user", "approvalrequired", "approval_required":
+            return "waiting_user"
+        case "error", "failed":
+            return "blocked"
+        case "completed", "stop", "stopped":
+            return "verifying"
+        case "notloaded", "not_loaded", "idle":
+            return "planning"
+        default:
+            return "inbox"
+        }
+    }
+
+    private static func normalizeSessionStatus(_ threadStatus: String) -> String {
+        switch threadStatus.lowercased() {
+        case "active", "running", "in_progress", "thinking", "executing", "processing":
+            return "active"
+        case "waiting", "waiting_user":
+            return "waiting"
+        case "error", "failed":
+            return "error"
+        case "completed", "stop", "stopped":
+            return "completed"
+        default:
+            return threadStatus.isEmpty ? "unknown" : threadStatus.lowercased()
+        }
+    }
+
+    private static func sessionRole(for thread: CodexThreadSummary) -> String {
+        let haystack = (thread.displayName + " " + thread.preview).lowercased()
+        if haystack.contains("review") || haystack.contains("审查") || haystack.contains("评审") {
+            return "review"
+        }
+        if haystack.contains("deploy") || haystack.contains("发布") || haystack.contains("上线") {
+            return "deployment"
+        }
+        if haystack.contains("verify") || haystack.contains("验收") || haystack.contains("测试") {
+            return "verification"
+        }
+        if haystack.contains("分析") || haystack.contains("调研") || haystack.contains("analysis") {
+            return "analysis"
+        }
+        if thread.status.lowercased() == "notloaded" || thread.status.lowercased() == "idle" {
+            return "analysis"
+        }
+        return "implementation"
+    }
+
+    private static func stableToken(_ value: String) -> String {
+        var hash: UInt64 = 5381
+        for byte in value.utf8 {
+            hash = ((hash << 5) &+ hash) &+ UInt64(byte)
+        }
+        return String(hash, radix: 16)
+    }
+}
+
+enum TaskBoardSQLite {
+    static func ensureSchema(at databaseURL: URL) throws {
+        let directory = databaseURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var database: OpaquePointer?
+        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(databaseURL.path, &database, flags, nil) == SQLITE_OK, let database else {
+            throw storeError("无法创建任务数据库")
+        }
+        defer { sqlite3_close(database) }
+
+        try exec(
+            database,
+            """
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS projects (
+                project_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_path TEXT,
+                codex_project_path TEXT,
+                repository TEXT,
+                branch TEXT,
+                last_seen_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tasks (
+                task_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                goal TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'inbox',
+                priority TEXT NOT NULL DEFAULT 'normal',
+                acceptance_criteria TEXT NOT NULL DEFAULT '[]',
+                result TEXT,
+                next_action TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                FOREIGN KEY(project_id) REFERENCES projects(project_id)
+            );
+            CREATE TABLE IF NOT EXISTS agent_conversations (
+                conversation_id TEXT PRIMARY KEY,
+                codex_thread_id TEXT NOT NULL UNIQUE,
+                project_id TEXT,
+                role TEXT NOT NULL DEFAULT 'manager',
+                status TEXT NOT NULL DEFAULT 'active',
+                last_message_at TEXT,
+                last_event_at TEXT,
+                FOREIGN KEY(project_id) REFERENCES projects(project_id)
+            );
+            CREATE TABLE IF NOT EXISTS task_sessions (
+                session_id TEXT PRIMARY KEY,
+                codex_thread_id TEXT NOT NULL UNIQUE,
+                project_id TEXT NOT NULL,
+                task_id TEXT,
+                role TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                title TEXT,
+                workspace TEXT,
+                deep_link TEXT,
+                summary TEXT,
+                started_at TEXT,
+                last_event_at TEXT,
+                ended_at TEXT,
+                FOREIGN KEY(project_id) REFERENCES projects(project_id),
+                FOREIGN KEY(task_id) REFERENCES tasks(task_id)
+            );
+            CREATE TABLE IF NOT EXISTS task_session_links (
+                task_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                relation TEXT NOT NULL DEFAULT 'execution',
+                is_primary INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(task_id, session_id),
+                FOREIGN KEY(task_id) REFERENCES tasks(task_id),
+                FOREIGN KEY(session_id) REFERENCES task_sessions(session_id)
+            );
+            CREATE TABLE IF NOT EXISTS agent_messages (
+                message_id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(conversation_id) REFERENCES agent_conversations(conversation_id)
+            );
+            CREATE TABLE IF NOT EXISTS evidence (
+                evidence_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                session_id TEXT,
+                kind TEXT NOT NULL,
+                reference TEXT,
+                summary TEXT NOT NULL,
+                verified_at TEXT,
+                source TEXT,
+                FOREIGN KEY(task_id) REFERENCES tasks(task_id),
+                FOREIGN KEY(session_id) REFERENCES task_sessions(session_id)
+            );
+            CREATE TABLE IF NOT EXISTS events (
+                event_id TEXT PRIMARY KEY,
+                task_id TEXT,
+                session_id TEXT,
+                event_type TEXT NOT NULL,
+                source TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                occurred_at TEXT NOT NULL,
+                FOREIGN KEY(task_id) REFERENCES tasks(task_id),
+                FOREIGN KEY(session_id) REFERENCES task_sessions(session_id)
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS tasks_fts USING fts5(
+                task_id UNINDEXED,
+                project_id UNINDEXED,
+                content
+            );
+            """
+        )
+    }
+
+    static func existingCodexThreadIds(at databaseURL: URL) throws -> Set<String> {
+        var database: OpaquePointer?
+        guard sqlite3_open_v2(databaseURL.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+              let database else {
+            return []
+        }
+        defer { sqlite3_close(database) }
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "SELECT codex_thread_id FROM task_sessions", -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            return []
+        }
+        defer { sqlite3_finalize(statement) }
+
+        var values = Set<String>()
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let cString = sqlite3_column_text(statement, 0) {
+                values.insert(String(cString: cString))
+            }
+        }
+        return values
+    }
+
+    static func upsertImportedThread(
+        databaseURL: URL,
+        projectId: String,
+        projectName: String,
+        rootPath: String,
+        taskId: String,
+        title: String,
+        goal: String,
+        status: String,
+        sessionId: String,
+        codexThreadId: String,
+        role: String,
+        sessionStatus: String,
+        summary: String?,
+        lastEventAt: Date
+    ) throws {
+        var database: OpaquePointer?
+        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(databaseURL.path, &database, flags, nil) == SQLITE_OK, let database else {
+            throw storeError("无法打开任务数据库写入")
+        }
+        defer { sqlite3_close(database) }
+
+        try exec(database, "PRAGMA foreign_keys = ON;")
+        try exec(database, "BEGIN IMMEDIATE;")
+        defer {
+            // no-op; commit/rollback handled below
+        }
+
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let eventAt = ISO8601DateFormatter().string(from: lastEventAt)
+        let deepLink = "codex://threads/\(codexThreadId)"
+        let summaryValue = summary ?? ""
+
+        try run(
+            database,
+            """
+            INSERT INTO projects(project_id, name, root_path, last_seen_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(project_id) DO UPDATE SET
+                name = excluded.name,
+                root_path = COALESCE(excluded.root_path, projects.root_path),
+                last_seen_at = excluded.last_seen_at;
+            """,
+            .text(projectId), .text(projectName), .text(rootPath), .text(timestamp)
+        )
+
+        try run(
+            database,
+            """
+            INSERT INTO tasks(
+                task_id, project_id, title, goal, status, priority,
+                acceptance_criteria, next_action, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'normal', '[]', ?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                title = excluded.title,
+                goal = excluded.goal,
+                status = excluded.status,
+                next_action = excluded.next_action,
+                updated_at = excluded.updated_at;
+            """,
+            .text(taskId), .text(projectId), .text(title), .text(goal), .text(status),
+            .text("在原生 Codex 中继续会话 \(codexThreadId)"), .text(timestamp), .text(timestamp)
+        )
+
+        try run(
+            database,
+            """
+            INSERT INTO task_sessions(
+                session_id, codex_thread_id, project_id, task_id, role, status,
+                title, workspace, deep_link, summary, started_at, last_event_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(codex_thread_id) DO UPDATE SET
+                project_id = excluded.project_id,
+                task_id = excluded.task_id,
+                role = excluded.role,
+                status = excluded.status,
+                title = excluded.title,
+                workspace = excluded.workspace,
+                deep_link = excluded.deep_link,
+                summary = excluded.summary,
+                last_event_at = excluded.last_event_at;
+            """,
+            .text(sessionId), .text(codexThreadId), .text(projectId), .text(taskId),
+            .text(role), .text(sessionStatus), .text(title), .text(rootPath),
+            .text(deepLink), .text(summaryValue), .text(eventAt), .text(eventAt)
+        )
+
+        // Resolve the canonical session_id after upsert (conflict may keep old PK).
+        let linkedSessionId = try scalarText(
+            database,
+            "SELECT session_id FROM task_sessions WHERE codex_thread_id = ?",
+            .text(codexThreadId)
+        ) ?? sessionId
+
+        try run(
+            database,
+            """
+            INSERT INTO task_session_links(task_id, session_id, relation, is_primary)
+            VALUES (?, ?, 'execution', 1)
+            ON CONFLICT(task_id, session_id) DO UPDATE SET
+                relation = excluded.relation,
+                is_primary = excluded.is_primary;
+            """,
+            .text(taskId), .text(linkedSessionId)
+        )
+
+        let eventId = "event_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let payload = "{\"codex_thread_id\":\(jsonString(codexThreadId)),\"source\":\"bootstrap\"}"
+        try run(
+            database,
+            """
+            INSERT INTO events(event_id, task_id, session_id, event_type, source, payload_json, occurred_at)
+            VALUES (?, ?, ?, 'session.imported', 'task_board.bootstrap', ?, ?);
+            """,
+            .text(eventId), .text(taskId), .text(linkedSessionId), .text(payload), .text(timestamp)
+        )
+
+        let ftsContent = [title, goal, summaryValue].joined(separator: " ")
+        try run(database, "DELETE FROM tasks_fts WHERE task_id = ?", .text(taskId))
+        try run(
+            database,
+            "INSERT INTO tasks_fts(task_id, project_id, content) VALUES (?, ?, ?);",
+            .text(taskId), .text(projectId), .text(ftsContent)
+        )
+
+        try exec(database, "COMMIT;")
+    }
+
+    private enum SQLValue {
+        case text(String)
+    }
+
+    private static func run(_ database: OpaquePointer, _ sql: String, _ values: SQLValue...) throws {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw storeError(String(cString: sqlite3_errmsg(database)))
+        }
+        defer { sqlite3_finalize(statement) }
+
+        for (index, value) in values.enumerated() {
+            let boundIndex = Int32(index + 1)
+            switch value {
+            case .text(let text):
+                sqlite3_bind_text(statement, boundIndex, text, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            }
+        }
+
+        let step = sqlite3_step(statement)
+        guard step == SQLITE_DONE || step == SQLITE_ROW else {
+            throw storeError(String(cString: sqlite3_errmsg(database)))
+        }
+    }
+
+    private static func scalarText(_ database: OpaquePointer, _ sql: String, _ values: SQLValue...) throws -> String? {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw storeError(String(cString: sqlite3_errmsg(database)))
+        }
+        defer { sqlite3_finalize(statement) }
+        for (index, value) in values.enumerated() {
+            let boundIndex = Int32(index + 1)
+            switch value {
+            case .text(let text):
+                sqlite3_bind_text(statement, boundIndex, text, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            }
+        }
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        guard let cString = sqlite3_column_text(statement, 0) else { return nil }
+        return String(cString: cString)
+    }
+
+    private static func exec(_ database: OpaquePointer, _ sql: String) throws {
+        var errorMessage: UnsafeMutablePointer<CChar>?
+        let result = sqlite3_exec(database, sql, nil, nil, &errorMessage)
+        if result != SQLITE_OK {
+            let message = errorMessage.map { String(cString: $0) } ?? "sqlite error \(result)"
+            if let errorMessage { sqlite3_free(errorMessage) }
+            sqlite3_exec(database, "ROLLBACK;", nil, nil, nil)
+            throw storeError(message)
+        }
+    }
+
+    private static func sql(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "''"))'"
+    }
+
+    private static func jsonString(_ value: String) -> String {
+        // Avoid NSJSONSerialization top-level String which throws ObjC exceptions.
+        var escaped = ""
+        for ch in value {
+            switch ch {
+            case "\"":
+                escaped += "\\\""
+            case "\\":
+                escaped += "\\\\"
+            case "\n":
+                escaped += "\\n"
+            case "\r":
+                escaped += "\\r"
+            case "\t":
+                escaped += "\\t"
+            default:
+                escaped.append(ch)
+            }
+        }
+        return "\"\(escaped)\""
+    }
+
+
+    private static func storeError(_ message: String) -> NSError {
+        NSError(domain: "CodexIsland.TaskBoard", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}

@@ -163,12 +163,8 @@ public final class TaskStoreReader: ObservableObject {
     }
 
     private nonisolated static func readSnapshot(databaseURL: URL) throws -> TaskStoreSnapshot {
-        guard FileManager.default.fileExists(atPath: databaseURL.path) else {
-            throw NSError(
-                domain: "CodexIsland.TaskStore",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "任务数据库尚未初始化: \(databaseURL.path)"]
-            )
+        if !FileManager.default.fileExists(atPath: databaseURL.path) {
+            try TaskBoardBootstrapper.ensureDatabase(at: databaseURL)
         }
 
         var database: OpaquePointer?

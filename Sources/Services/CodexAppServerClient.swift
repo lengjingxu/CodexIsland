@@ -159,6 +159,40 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
         connectionState = "connected"
         fetchThreads()
         startRefreshTimer()
+        Task { @MainActor [weak self] in
+            await self?.bootstrapTaskBoardFromActiveSessions()
+        }
+    }
+
+    /// First-open and subsequent refresh: ensure the local task board exists and
+    /// import any Codex threads that are not yet represented as tasks.
+    private func bootstrapTaskBoardFromActiveSessions() async {
+        CodexIslandFileLog.write("task board bootstrap begin")
+        do {
+            let reader = try requireSessionReader()
+            let threads = try await reader.listThreads()
+            threadSummaries = threads
+            let managerSessionId = configuration.managerSessionId
+            let managerProjectPath = configuration.managerProjectPath
+            CodexIslandFileLog.write("task board saw threads=\(threads.count)")
+
+            let report = try await Task.detached(priority: .utility) {
+                try TaskBoardBootstrapper.ensureDatabase()
+                return try TaskBoardBootstrapper.importActiveThreads(
+                    threads,
+                    managerSessionId: managerSessionId,
+                    managerProjectPath: managerProjectPath
+                )
+            }.value
+
+            TaskStoreReader.shared.refresh()
+            CodexIslandFileLog.write(
+                "task board ready imported=\(report.importedTasks) skipped=\(report.skippedSessions) db=\(report.databasePath)"
+            )
+        } catch {
+            CodexIslandFileLog.write("task board bootstrap failed: \(error.localizedDescription)")
+            lastError = "任务看板初始化失败：\(error.localizedDescription)"
+        }
     }
 
     private func provisionManagerSession(
