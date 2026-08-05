@@ -112,9 +112,9 @@ ASR 的 partial 事件来自 `conversation.item.input_audio_transcription.text`�
 
 连接顺序：
 
-1. 优先使用环境变量 `CODEXISLAND_MANAGER_SESSION_ID` 或本机 UserDefaults 中的固定会话 ID。
-2. 若已配置会话 ID，只校验并恢复该会话；不可用时返回明确错误，不搜索替代会话。
-3. 若未配置会话 ID，在 `~/Library/Application Support/CodexIsland/ManagerProject` 创建专用管家项目和长期线程，并把新会话 ID 写回本机配置。
+1. 优先使用环境变量 `CODEXISLAND_MANAGER_SESSION_ID`；显式环境变量无效时明确报错，不搜索替代会话。
+2. 否则使用本机 UserDefaults 中的固定会话 ID，并通过 `thread/resume` 恢复；若 rollout 丢失或为空，只重建专用管家会话，不改用其他任务会话。
+3. 若仍无会话 ID，在 `~/Library/Application Support/CodexIsland/ManagerProject` 创建专用管家项目和长期线程，写入最小可恢复 rollout，并把新会话 ID 写回本机配置。
 
 真实会话 ID 与 API Key 不得提交到 Git。
 

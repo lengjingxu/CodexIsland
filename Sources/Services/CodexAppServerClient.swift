@@ -21,18 +21,24 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
     private init() {}
 
     public func start() {
-        guard connection == nil else { return }
+        guard connection == nil else {
+            CodexIslandFileLog.write("client.start skipped, connection already set state=\(connectionState)")
+            return
+        }
         configuration = CodexIslandConfiguration.current
         connectionState = "connecting"
         lastError = nil
+        CodexIslandFileLog.write("client.start begin managerSessionId=\(configuration.managerSessionId ?? "nil")")
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 try await self.connectToServer()
+                CodexIslandFileLog.write("client.start connected managerSessionId=\(self.configuration.managerSessionId ?? "nil")")
             } catch {
                 self.connectionState = "error"
                 self.lastError = error.localizedDescription
+                CodexIslandFileLog.write("client.start failed: \(error.localizedDescription)")
             }
         }
     }
@@ -171,6 +177,9 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
             configuration.managerProjectPath = projectPath
         }
         managerResolution = resolution
+        // Created threads are already live in this app-server process. Resumed
+        // configured threads were loaded during validation.
+        managerResumed = true
 
         if resolution.wasCreated, let projectPath = resolution.projectPath {
             CodexIslandConfiguration.persistManagerSession(
@@ -180,6 +189,9 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
             print(
                 "[CodexIsland] 已创建默认管家项目：\(projectPath)；" +
                 "CODEXISLAND_MANAGER_SESSION_ID=\(resolution.sessionId)"
+            )
+            CodexIslandFileLog.write(
+                "persisted manager session \(resolution.sessionId) project=\(projectPath)"
             )
         }
         return resolution

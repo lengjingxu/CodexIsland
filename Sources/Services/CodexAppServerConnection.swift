@@ -1,5 +1,26 @@
 import Foundation
 
+
+enum CodexIslandFileLog {
+    static func write(_ message: String) {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/CodexIsland", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("runtime.log")
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+            }
+        } else {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+
 public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
     public typealias NotificationHandler = (_ method: String, _ params: [String: Any]) -> Void
     public typealias ServerRequestHandler = (_ id: Any, _ method: String, _ params: [String: Any]) -> Void
@@ -29,8 +50,10 @@ public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
     public func start() throws {
         guard !isRunning else { return }
         guard let executableURL = configuration.resolvedExecutableURL else {
+            CodexIslandFileLog.write("app-server executable not found")
             throw CodexAppServerError.executableNotFound
         }
+        CodexIslandFileLog.write("starting app-server executable=\(executableURL.path)")
 
         let process = Process()
         process.executableURL = executableURL
@@ -61,7 +84,13 @@ public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
             }
         }
 
-        try process.run()
+        do {
+            try process.run()
+            CodexIslandFileLog.write("app-server process started pid=\(process.processIdentifier)")
+        } catch {
+            CodexIslandFileLog.write("app-server process failed to start: \(error)")
+            throw error
+        }
         self.process = process
         self.inputPipe = input
         self.outputPipe = output
