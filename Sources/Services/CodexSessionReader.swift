@@ -10,9 +10,13 @@ public final class CodexSessionReader {
     }
 
     public func listThreads(includeArchived: Bool = false) async throws -> [CodexThreadSummary] {
+        var params: [String: Any] = [:]
+        if includeArchived {
+            params["archived"] = true
+        }
         let result = try await connection.request(
             method: "thread/list",
-            params: ["archived": includeArchived]
+            params: params
         )
         return Self.parseThreadSummaries(result)
     }

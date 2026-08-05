@@ -5,7 +5,6 @@ public struct AgentChatView: View {
     @StateObject private var voiceCoordinator: VoiceSessionCoordinator
     @State private var draft = ""
     @State private var voicePressBegan = false
-    @FocusState private var inputFocused: Bool
 
     @MainActor
     public init(store: AgentChatStore) {
@@ -145,24 +144,28 @@ public struct AgentChatView: View {
             }
 
             HStack(alignment: .bottom, spacing: 10) {
-                TextEditor(text: $draft)
-                    .font(.body)
-                    .focused($inputFocused)
+                ZStack(alignment: .topLeading) {
+                    ChatComposerTextView(
+                        text: $draft,
+                        minHeight: 42,
+                        maxHeight: 110,
+                        onSend: sendDraft
+                    )
                     .frame(minHeight: 42, maxHeight: 110)
                     .padding(6)
                     .overlay(
                         RoundedRectangle(cornerRadius: 9)
                             .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
                     )
-                    .overlay(alignment: .topLeading) {
-                        if draft.isEmpty {
-                            Text("输入需求、追问或确认…")
-                                .foregroundStyle(.tertiary)
-                                .padding(.top, 14)
-                                .padding(.leading, 12)
-                                .allowsHitTesting(false)
-                        }
+
+                    if draft.isEmpty {
+                        Text("输入需求、追问或确认…（Return 发送，Shift+Return 换行）")
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 14)
+                            .padding(.leading, 12)
+                            .allowsHitTesting(false)
                     }
+                }
 
                 VStack(spacing: 8) {
                     if store.isSending {
