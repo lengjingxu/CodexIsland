@@ -41,6 +41,13 @@ public final class WindowManager: NSObject {
         panel.orderFrontRegardless()
     }
 
+    /// Bring the lightweight island surface back to the front without
+    /// changing its expanded/collapsed state. The menu-bar item uses this as
+    /// a reliable entry point when the notch surface is hard to locate.
+    public func showNotchWindow() {
+        window?.orderFrontRegardless()
+    }
+
     @objc private func screenParametersChanged() {
         repositionWindow(isExpanded: SessionStateStore.shared.isExpanded)
     }
