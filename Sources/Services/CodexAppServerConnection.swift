@@ -1,6 +1,6 @@
 import Foundation
 
-public final class CodexAppServerConnection: NSObject {
+public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
     public typealias NotificationHandler = (_ method: String, _ params: [String: Any]) -> Void
     public typealias ServerRequestHandler = (_ id: Any, _ method: String, _ params: [String: Any]) -> Void
 

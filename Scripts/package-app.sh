@@ -31,6 +31,8 @@ cat << 'PLIST' > "$APP_DIR/Contents/Info.plist"
     <string>1.0.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>CodexIsland 仅在 Agent 语音对话期间使用麦克风，并默认不保存原始录音。</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
 </dict>

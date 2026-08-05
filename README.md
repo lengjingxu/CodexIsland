@@ -42,6 +42,7 @@ CodexIsland 不重新实现 Codex 的任务聊天客户端，不提供任务内 
 - [领域模型](docs/DOMAIN_MODEL.md)
 - [Agent 职责契约](docs/AGENT_CONTRACT.md)
 - [Agent 对话集成](docs/AGENT_CHAT_INTEGRATION.md)
+- [Agent 语音集成边界](docs/VOICE_INTEGRATION.md)
 - [任务会话集成](docs/TASK_SESSION_INTEGRATION.md)
 - [数据存储](docs/DATA_STORAGE.md)
 - [验收标准](docs/ACCEPTANCE.md)
