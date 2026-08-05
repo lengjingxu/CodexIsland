@@ -41,9 +41,27 @@ public final class CodexManagerSessionProvisioner {
 
     public func resolve() async throws -> CodexManagerSessionResolution {
         if let configuredSessionId = normalized(configuration.managerSessionId) {
-            return try await validateConfiguredSession(configuredSessionId)
+            do {
+                return try await validateConfiguredSession(configuredSessionId)
+            } catch {
+                // Explicit env IDs are authoritative and must not be replaced.
+                // Auto-persisted default IDs may point at empty/missing rollouts
+                // from a previous cold start; recreate only that dedicated manager.
+                guard configuration.managerSessionIdSource == .defaults else {
+                    throw error
+                }
+                CodexIslandFileLog.write(
+                    "persisted manager session invalid, recreating: \(configuredSessionId); \(error.localizedDescription)"
+                )
+                CodexIslandConfiguration.clearPersistedManagerSession()
+                return try await createManagerSession()
+            }
         }
 
+        return try await createManagerSession()
+    }
+
+    private func createManagerSession() async throws -> CodexManagerSessionResolution {
         let projectURL = try CodexManagerProjectBootstrap.prepare(
             at: configuration.resolvedManagerProjectURL
         )
@@ -60,6 +78,12 @@ public final class CodexManagerSessionProvisioner {
             throw CodexAppServerError.invalidResponse
         }
 
+        // `thread/start` alone can leave an empty rollout that cannot be resumed
+        // after process restart. Seed and immediately interrupt one turn so the
+        // rollout becomes durable without waiting for a model completion.
+        try await seedDurableRollout(threadId: sessionId)
+
+        CodexIslandFileLog.write("created manager session \(sessionId) at \(projectURL.path)")
         return CodexManagerSessionResolution(
             sessionId: sessionId,
             projectPath: projectURL.path,
@@ -67,18 +91,64 @@ public final class CodexManagerSessionProvisioner {
         )
     }
 
+    private func seedDurableRollout(threadId: String) async throws {
+        let turnResult = try await connection.request(
+            method: "turn/start",
+            params: [
+                "threadId": threadId,
+                "input": [
+                    [
+                        "type": "text",
+                        "text": "[CodexIsland] manager session bootstrap",
+                        "text_elements": []
+                    ]
+                ]
+            ]
+        )
+        let turn = turnResult["turn"] as? [String: Any]
+        if let turnId = normalized(Self.string(turn ?? [:], keys: ["id"])) {
+            _ = try? await connection.request(
+                method: "turn/interrupt",
+                params: [
+                    "threadId": threadId,
+                    "turnId": turnId
+                ]
+            )
+        }
+        // Best-effort verification; if resume fails here the caller still has a
+        // live in-process thread, and the next cold start will recreate.
+        _ = try? await connection.request(
+            method: "thread/resume",
+            params: [
+                "threadId": threadId,
+                "persistExtendedHistory": true
+            ]
+        )
+    }
+
     private func validateConfiguredSession(
         _ sessionId: String
     ) async throws -> CodexManagerSessionResolution {
-        let result = try await connection.request(
-            method: "thread/read",
-            params: [
-                "threadId": sessionId,
-                "includeTurns": false
-            ]
-        )
+        // Offline manager threads must be resumed into this app-server process.
+        // `thread/read` fails with "thread not loaded" until resume succeeds.
+        let result: [String: Any]
+        do {
+            result = try await connection.request(
+                method: "thread/resume",
+                params: [
+                    "threadId": sessionId,
+                    "persistExtendedHistory": true
+                ]
+            )
+        } catch {
+            throw CodexAppServerError.configuration(
+                "配置的 CODEXISLAND_MANAGER_SESSION_ID 不存在或无法恢复：\(sessionId)；\(error.localizedDescription)"
+            )
+        }
 
-        guard let thread = result["thread"] as? [String: Any],
+        let thread = (result["thread"] as? [String: Any])
+            ?? (result["data"] as? [String: Any])
+        guard let thread,
               let returnedId = normalized(Self.string(thread, keys: ["id"])),
               returnedId == sessionId else {
             throw CodexAppServerError.configuration(

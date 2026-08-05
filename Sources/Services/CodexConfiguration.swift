@@ -1,5 +1,11 @@
 import Foundation
 
+public enum ManagerSessionIdSource: String, Codable, Equatable, Sendable {
+    case environment
+    case defaults
+    case none
+}
+
 public struct CodexIslandConfiguration: Codable, Equatable {
     public static let managerSessionDefaultsKey = "codex.managerSessionId"
     public static let managerProjectDefaultsKey = "codex.managerProjectPath"
@@ -8,17 +14,20 @@ public struct CodexIslandConfiguration: Codable, Equatable {
     public var managerSessionId: String?
     public var managerProjectPath: String?
     public var taskDatabasePath: String?
+    public var managerSessionIdSource: ManagerSessionIdSource
 
     public init(
         codexExecutablePath: String? = nil,
         managerSessionId: String? = nil,
         managerProjectPath: String? = nil,
-        taskDatabasePath: String? = nil
+        taskDatabasePath: String? = nil,
+        managerSessionIdSource: ManagerSessionIdSource = .none
     ) {
         self.codexExecutablePath = codexExecutablePath
         self.managerSessionId = managerSessionId
         self.managerProjectPath = managerProjectPath
         self.taskDatabasePath = taskDatabasePath
+        self.managerSessionIdSource = managerSessionIdSource
     }
 
     public static var current: CodexIslandConfiguration {
@@ -27,8 +36,16 @@ public struct CodexIslandConfiguration: Codable, Equatable {
 
         configuration.codexExecutablePath = nonEmptyEnvironmentValue("CODEX_EXECUTABLE")
             ?? defaults.string(forKey: "codex.executablePath")
-        configuration.managerSessionId = nonEmptyEnvironmentValue("CODEXISLAND_MANAGER_SESSION_ID")
-            ?? defaults.string(forKey: managerSessionDefaultsKey)
+        if let envSession = nonEmptyEnvironmentValue("CODEXISLAND_MANAGER_SESSION_ID") {
+            configuration.managerSessionId = envSession
+            configuration.managerSessionIdSource = .environment
+        } else if let defaultsSession = nonEmpty(defaults.string(forKey: managerSessionDefaultsKey)) {
+            configuration.managerSessionId = defaultsSession
+            configuration.managerSessionIdSource = .defaults
+        } else {
+            configuration.managerSessionId = nil
+            configuration.managerSessionIdSource = .none
+        }
         configuration.managerProjectPath = nonEmptyEnvironmentValue("CODEXISLAND_MANAGER_PROJECT")
             ?? defaults.string(forKey: managerProjectDefaultsKey)
         configuration.taskDatabasePath = nonEmptyEnvironmentValue("CODEXISLAND_TASK_DB")
@@ -58,8 +75,19 @@ public struct CodexIslandConfiguration: Codable, Equatable {
         defaults.synchronize()
     }
 
+    public static func clearPersistedManagerSession() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: managerSessionDefaultsKey)
+        defaults.removeObject(forKey: managerProjectDefaultsKey)
+        defaults.synchronize()
+    }
+
     private static func nonEmptyEnvironmentValue(_ key: String) -> String? {
-        guard let value = ProcessInfo.processInfo.environment[key] else { return nil }
+        nonEmpty(ProcessInfo.processInfo.environment[key])
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
