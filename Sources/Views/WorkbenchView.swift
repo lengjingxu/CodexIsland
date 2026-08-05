@@ -89,7 +89,7 @@ public struct WorkbenchView: View {
             Group {
                 switch selectedSection {
                 case .agent:
-                    AgentEntryPlaceholderView()
+                    AgentChatView(store: AgentChatStore.shared)
                 case .tasks:
                     TaskBoardView(taskStore: taskStore)
                 case .sessions:

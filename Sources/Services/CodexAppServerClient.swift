@@ -257,8 +257,9 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
                 status: string(params, keys: ["status", "turnStatus"]) ?? "completed"
             )
         case "item/started":
+            let itemType = string(params, keys: ["type", "itemType", "item_type"])
             event = CodexAgentEvent(
-                kind: .toolStarted,
+                kind: itemType == "agentMessage" ? .messageStarted : .toolStarted,
                 threadId: threadId,
                 turnId: turnId,
                 itemId: itemId,
@@ -266,8 +267,9 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
                 payload: stringDictionary(params)
             )
         case "item/completed":
+            let itemType = string(params, keys: ["type", "itemType", "item_type"])
             event = CodexAgentEvent(
-                kind: .toolCompleted,
+                kind: itemType == "agentMessage" ? .messageCompleted : .toolCompleted,
                 threadId: threadId,
                 turnId: turnId,
                 itemId: itemId,
