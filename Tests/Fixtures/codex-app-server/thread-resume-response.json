@@ -1,0 +1,24 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "thread": {
+      "id": "manager-thread-fixture",
+      "turns": [
+        {
+          "id": "turn-fixture",
+          "items": [
+            {
+              "type": "userMessage",
+              "text": "请汇报当前任务状态"
+            },
+            {
+              "type": "agentMessage",
+              "text": "当前没有可公开的凭据，任务状态需要从任务库读取。"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"manager-thread-fixture","turnId":"turn-fixture"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"manager-thread-fixture","turnId":"turn-fixture","itemId":"item-fixture","delta":"任务正在读取"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"manager-thread-fixture","turnId":"turn-fixture","itemId":"item-fixture","delta":"任务库。"}}
+{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"manager-thread-fixture","turnId":"turn-fixture","status":"completed"}}
