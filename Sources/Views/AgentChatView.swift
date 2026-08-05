@@ -2,11 +2,18 @@ import SwiftUI
 
 public struct AgentChatView: View {
     @ObservedObject var store: AgentChatStore
+    @StateObject private var voiceCoordinator: VoiceSessionCoordinator
     @State private var draft = ""
+    @State private var voicePressBegan = false
     @FocusState private var inputFocused: Bool
 
+    @MainActor
     public init(store: AgentChatStore) {
         self.store = store
+        _voiceCoordinator = StateObject(wrappedValue: VoiceSessionCoordinator(
+            input: DashScopeRealtimeASRClient(),
+            output: DashScopeTTSClient()
+        ))
     }
 
     public var body: some View {
@@ -17,8 +24,14 @@ public struct AgentChatView: View {
             Divider()
             composer
         }
-        .onAppear { store.start() }
-        .onDisappear { store.stop() }
+        .onAppear {
+            store.start()
+            voiceCoordinator.start()
+        }
+        .onDisappear {
+            voiceCoordinator.stop()
+            store.stop()
+        }
     }
 
     private var header: some View {
@@ -115,56 +128,64 @@ public struct AgentChatView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextEditor(text: $draft)
-                .font(.body)
-                .focused($inputFocused)
-                .frame(minHeight: 42, maxHeight: 110)
-                .padding(6)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9)
-                        .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-                )
-                .overlay(alignment: .topLeading) {
-                    if draft.isEmpty {
-                        Text("输入需求、追问或确认…")
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 14)
-                            .padding(.leading, 12)
-                            .allowsHitTesting(false)
-                    }
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            if let voiceText = voicePreviewText {
+                Label(voiceText, systemImage: "waveform")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
 
-            VStack(spacing: 8) {
-                if store.isSending {
-                    Button {
-                        Task { await store.cancel() }
-                    } label: {
-                        Label("停止", systemImage: "stop.fill")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                } else {
-                    Button {
-                        sendDraft()
-                    } label: {
-                        Label("发送", systemImage: "arrow.up.circle.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+            if let voiceError = voiceCoordinator.errorMessage,
+               voiceCoordinator.state == .error {
+                Label(voiceError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+            }
 
-                Button {
-                    // Voice transport is added in P4. This button is deliberately
-                    // visible as a future Agent-only entry, not a task chat input.
-                } label: {
-                    Label("语音", systemImage: "waveform")
+            HStack(alignment: .bottom, spacing: 10) {
+                TextEditor(text: $draft)
+                    .font(.body)
+                    .focused($inputFocused)
+                    .frame(minHeight: 42, maxHeight: 110)
+                    .padding(6)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                    )
+                    .overlay(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text("输入需求、追问或确认…")
+                                .foregroundStyle(.tertiary)
+                                .padding(.top, 14)
+                                .padding(.leading, 12)
+                                .allowsHitTesting(false)
+                        }
+                    }
+
+                VStack(spacing: 8) {
+                    if store.isSending {
+                        Button {
+                            Task { await store.cancel() }
+                        } label: {
+                            Label("停止", systemImage: "stop.fill")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    } else {
+                        Button {
+                            sendDraft()
+                        } label: {
+                            Label("发送", systemImage: "arrow.up.circle.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    voiceHoldButton
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(true)
-                .help("语音对话将在 Agent 语音阶段接入")
             }
         }
         .padding(18)
@@ -184,6 +205,54 @@ public struct AgentChatView: View {
         let text = draft
         draft = ""
         Task { await store.send(text) }
+    }
+
+    private var voicePreviewText: String? {
+        if !voiceCoordinator.partialTranscript.isEmpty {
+            return "正在识别：\(voiceCoordinator.partialTranscript)"
+        }
+        if !voiceCoordinator.finalTranscript.isEmpty,
+           voiceCoordinator.state == .sending || voiceCoordinator.state == .agentSpeaking {
+            return "已识别：\(voiceCoordinator.finalTranscript)"
+        }
+        switch voiceCoordinator.state {
+        case .listening: return "正在听，请继续说…"
+        case .transcribing: return "正在通过 DashScope 实时 ASR 完成转写…"
+        case .sending: return "语音需求已发送给管家 Agent…"
+        case .agentSpeaking: return "管家 Agent 正在语音回复，按住按钮可打断"
+        default: return nil
+        }
+    }
+
+    private var voiceHoldButton: some View {
+        Label(
+            voicePressBegan ? "松开结束" : "按住说话",
+            systemImage: voicePressBegan ? "waveform.circle.fill" : "mic.fill"
+        )
+        .font(.caption)
+        .frame(minWidth: 92)
+        .padding(.vertical, 6)
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .background(voicePressBegan ? Color.accentColor.opacity(0.18) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(voicePressBegan ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: 1)
+        )
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !voicePressBegan else { return }
+                    voicePressBegan = true
+                    Task { await voiceCoordinator.armPushToTalk() }
+                }
+                .onEnded { _ in
+                    guard voicePressBegan else { return }
+                    voicePressBegan = false
+                    Task { await voiceCoordinator.releasePushToTalk() }
+                }
+        )
+        .help("Agent 对话：按住说话，松开后提交；不会进入任务内 Codex 会话")
     }
 }
 

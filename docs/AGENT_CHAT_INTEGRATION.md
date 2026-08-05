@@ -98,6 +98,12 @@ ASR final transcript
 Agent 消息。
 
 当前仓库已提供 `VoiceInputTransport`、`VoiceOutputTransport`、原生麦克风/播放
-边界、语音状态机和 TalkHead 事件层。阿里云实时 ASR 的 WebSocket、VAD、partial/final
-事件契约尚未完成官方验证，因此 `AliyunRealtimeASRClient` 和 `AliyunTTSClient`
-会明确报告阻塞，不发送猜测协议，也不静默替换成本地服务。
+边界、语音状态机和 TalkHead 事件层。`AliyunRealtimeASRClient` 现在只是兼容名称，
+实际委托给 `DashScopeRealtimeASRClient`，通过官方 Qwen3-ASR-Flash-Realtime WebSocket
+发送 PCM 音频分片；`AliyunTTSClient` 实际委托给直接 HTTPS 的 `DashScopeTTSClient`。
+两者都不会调用本地 `bl` 或文件上传 ASR。
+
+ASR 的 partial 事件来自 `conversation.item.input_audio_transcription.text`，需要将
+服务端返回的 `text` 和 `stash` 拼接；final 事件来自
+`conversation.item.input_audio_transcription.completed`。客户端在收到
+`session.finished` 后才关闭 WebSocket。

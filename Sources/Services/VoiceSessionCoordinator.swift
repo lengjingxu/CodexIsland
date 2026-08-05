@@ -19,6 +19,9 @@ public final class VoiceSessionCoordinator: ObservableObject {
     private var agentTask: Task<Void, Never>?
     private var currentAgentText = ""
     private var lastFinalTranscript: String?
+    private var voiceTurnActive = false
+    private var activeVoiceTurnID: String?
+    private var voiceTurnGeneration = UUID()
 
     public init(
         agent: AgentChatTransport? = nil,
@@ -52,13 +55,16 @@ public final class VoiceSessionCoordinator: ObservableObject {
         inputTask = nil
         outputTask = nil
         agentTask = nil
+        input.cancelCapture()
         output.stopPlayback()
+        voiceTurnActive = false
+        activeVoiceTurnID = nil
         state = .idle
         emitAvatarState()
     }
 
     public func armPushToTalk() async {
-        guard state == .idle || state == .interrupted else { return }
+        guard state != .armed, state != .listening, state != .transcribing else { return }
         await interruptCurrentOutputAndTurn()
         lastFinalTranscript = nil
         state = .armed
@@ -85,7 +91,7 @@ public final class VoiceSessionCoordinator: ObservableObject {
     }
 
     public func startHandsFree() async {
-        guard state == .idle || state == .interrupted else { return }
+        guard state != .armed, state != .listening, state != .transcribing else { return }
         await interruptCurrentOutputAndTurn()
         lastFinalTranscript = nil
         do {
@@ -160,6 +166,9 @@ public final class VoiceSessionCoordinator: ObservableObject {
             lastFinalTranscript = trimmed
             finalTranscript = trimmed
             partialTranscript = ""
+            voiceTurnActive = true
+            activeVoiceTurnID = nil
+            voiceTurnGeneration = UUID()
             state = .sending
             talkHead.emit(.voiceInputCompleted(trimmed))
             Task { @MainActor [weak self] in
@@ -172,7 +181,7 @@ public final class VoiceSessionCoordinator: ObservableObject {
         case .voiceInputStopped:
             if state == .listening { state = .transcribing }
         case let .error(message):
-            fail(VoiceTransportError.providerContractNotVerified(message))
+            fail(VoiceTransportError.network(message))
         }
         emitAvatarState()
     }
@@ -193,9 +202,17 @@ public final class VoiceSessionCoordinator: ObservableObject {
     }
 
     private func handleAgent(_ event: AgentChatEvent) {
+        guard voiceTurnActive else { return }
+        if let activeVoiceTurnID,
+           let eventTurnID = event.turnId,
+           activeVoiceTurnID != eventTurnID {
+            return
+        }
+
         switch event.kind {
         case .messageStarted:
             currentAgentText = ""
+            activeVoiceTurnID = event.turnId
             state = .sending
             emitAvatarState()
         case .messageDelta:
@@ -206,6 +223,9 @@ public final class VoiceSessionCoordinator: ObservableObject {
             let completedText = currentAgentText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !completedText.isEmpty else { return }
             currentAgentText = ""
+            activeVoiceTurnID = nil
+            voiceTurnActive = false
+            let generation = voiceTurnGeneration
             talkHead.emit(.agentMessageCompleted(completedText))
             Task { @MainActor [weak self] in
                 do {
@@ -213,25 +233,32 @@ public final class VoiceSessionCoordinator: ObservableObject {
                 } catch {
                     // Text remains available even when the provider is blocked
                     // or playback fails; never claim that audio was spoken.
-                    self?.fail(error)
+                    guard let self, self.voiceTurnGeneration == generation else { return }
+                    self.fail(error)
                 }
             }
         case .error:
-            fail(VoiceTransportError.providerContractNotVerified(event.text ?? "Agent 语音轮次失败"))
+            fail(VoiceTransportError.network(event.text ?? "Agent 语音轮次失败"))
         default:
             break
         }
     }
 
     private func interruptCurrentOutputAndTurn() async {
+        input.cancelCapture()
         output.stopPlayback()
         await agent.cancelCurrentTurn()
         currentAgentText = ""
+        voiceTurnActive = false
+        activeVoiceTurnID = nil
+        voiceTurnGeneration = UUID()
         partialTranscript = ""
         talkHead.emit(.voiceOutputStopped)
     }
 
     private func fail(_ error: Error) {
+        voiceTurnActive = false
+        activeVoiceTurnID = nil
         state = .error
         errorMessage = error.localizedDescription
         talkHead.emit(.avatarStateChanged(VoiceSessionState.error.rawValue))

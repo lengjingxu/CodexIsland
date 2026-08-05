@@ -255,6 +255,16 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
         let turnId = string(params, keys: ["turnId", "turn_id"])
         let itemId = string(params, keys: ["itemId", "item_id"])
 
+        // AgentChatTransport is exclusively bound to the configured manager
+        // conversation. Notifications from task sessions must not appear as
+        // manager messages, voice turns, or TalkHead events.
+        if let managerSessionId = configuration.managerSessionId,
+           let threadId,
+           !threadId.isEmpty,
+           threadId != managerSessionId {
+            return
+        }
+
         let event: CodexAgentEvent?
         switch method {
         case "item/agentMessage/delta":

@@ -68,5 +68,8 @@
 - Agent 回复完成后才进行 TTS，不对每个增量重复合成。
 - 用户开始下一轮说话时，TTS 立即停止，生成中的 Agent turn 被取消。
 - 语音错误不会伪造“Agent 已收到”，文字对话仍可继续。
-- 原始录音不落盘，凭据只存在 Keychain。
-- 阿里云实时 ASR/VAD/TTS 契约未验证时，界面显示阻塞，不静默替换供应商。
+- DashScope ASR 通过 Qwen3-ASR-Flash-Realtime WebSocket 接收实时 PCM 分片，不走文件上传。
+- partial 仅显示在界面，只有 `transcript` final 结果发送给 Agent，且每轮只发送一次。
+- VAD 的 speech start/stop、ASR partial/final 和 `session.finished` 均有明确事件处理。
+- 原始录音不落盘，`DASHSCOPE_API_KEY` 只从环境变量读取，不写入 Keychain、日志或 SQLite。
+- DashScope 网络鉴权/服务不可用时显示明确错误，不调用本地 `bl`，不切换其他供应商。

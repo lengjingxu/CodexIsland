@@ -31,8 +31,9 @@
 ## Phase 5 - 语音和 TalkHead
 
 - 使用 `AgentChatEvent` 接入语音和头像状态。
-- 在官方实时 ASR/TTS 契约验证通过后接入阿里云适配器。
+- 通过官方 Qwen3-ASR-Flash-Realtime WebSocket 接入实时 PCM ASR，禁止文件上传路径。
+- 通过 DashScope HTTPS CosyVoice 接入 TTS，并保留播放取消能力。
 - 默认按住说话，用户新输入立即打断 TTS 和当前 Agent turn。
-- API Key 只保存在 macOS Keychain。
+- `DASHSCOPE_API_KEY` 从环境变量读取，只存在进程内存中。
 - 增加 Agent 思考、回复、工具调用和等待状态动画。
 - 保持任务内 Codex 对话仍由原生 Codex 承担。

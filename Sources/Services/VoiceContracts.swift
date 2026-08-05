@@ -48,6 +48,7 @@ public enum VoiceTransportError: LocalizedError, Equatable {
     case microphonePermissionDenied
     case microphoneUnavailable
     case audioFormatInvalid
+    case network(String)
     case providerContractNotVerified(String)
     case credentialMissing(String)
     case playbackFailed(String)
@@ -60,10 +61,12 @@ public enum VoiceTransportError: LocalizedError, Equatable {
             return "当前没有可用的麦克风设备。"
         case .audioFormatInvalid:
             return "麦克风音频格式不受支持。"
+        case let .network(message):
+            return "语音网络请求失败：\(message)"
         case let .providerContractNotVerified(provider):
             return "尚未验证 \(provider) 的实时语音契约，当前不会发送或伪造语音请求。"
         case let .credentialMissing(account):
-            return "Keychain 中没有找到语音服务凭据：\(account)"
+            return "环境变量中没有找到语音服务凭据：\(account)"
         case let .playbackFailed(message):
             return "语音播放失败：\(message)"
         }
@@ -74,7 +77,13 @@ public enum VoiceTransportError: LocalizedError, Equatable {
 public protocol VoiceInputTransport: AnyObject {
     func startCapture(mode: VoiceCaptureMode) async throws
     func stopCapture() async throws
+    func cancelCapture()
     func events() -> AsyncStream<VoiceInputEvent>
+}
+
+@MainActor
+public extension VoiceInputTransport {
+    func cancelCapture() {}
 }
 
 @MainActor
@@ -264,46 +273,5 @@ public final class MacAudioPlayback: NSObject, @preconcurrency AVAudioPlayerDele
     public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         self.player = nil
         onEvent?(flag ? .voiceOutputFinished : .error("音频未能完整播放"))
-    }
-}
-
-/// The exact Aliyun real-time ASR WebSocket/event contract is intentionally
-/// not guessed here. P0-02 must verify it before this adapter can transmit
-/// microphone frames or claim partial/final transcript support.
-@MainActor
-public final class AliyunRealtimeASRClient: VoiceInputTransport {
-    public init() {}
-
-    public func startCapture(mode: VoiceCaptureMode) async throws {
-        throw VoiceTransportError.providerContractNotVerified("阿里云实时 ASR")
-    }
-
-    public func stopCapture() async throws {}
-
-    public func events() -> AsyncStream<VoiceInputEvent> {
-        AsyncStream { continuation in
-            continuation.finish()
-        }
-    }
-}
-
-/// TTS synthesis remains behind the same provider boundary. No local or
-/// unverified service is silently substituted when the official contract is
-/// unavailable.
-@MainActor
-public final class AliyunTTSClient: VoiceOutputTransport {
-    public init() {}
-
-    public func synthesizeAndPlay(text: String) async throws {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        throw VoiceTransportError.providerContractNotVerified("阿里云 TTS")
-    }
-
-    public func stopPlayback() {}
-
-    public func events() -> AsyncStream<VoiceOutputEvent> {
-        AsyncStream { continuation in
-            continuation.finish()
-        }
     }
 }
