@@ -14,6 +14,7 @@ struct CodexIslandApp: App {
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     private var lockFD: Int32 = -1
+    private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 设置为后台 Agent / Status Item 应用，避免出现 终端/命令行 窗口
@@ -24,6 +25,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             print("[CodexIsland] 已有 CodexIsland 实例正在运行中，自动退出本重复进程。")
             exit(0)
         }
+
+        // 菜单栏托盘是灵动岛之外的稳定快速入口。
+        setupStatusItem()
 
         // 1. 自动注入 ~/.codex/hooks.json 钩子脚本 (静默运行)
         ensureCodexHooksRegistered()
@@ -45,6 +49,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        statusItem = nil
         LocalIPCServer.shared.stop()
         CodexAppServerClient.shared.stop()
         TaskStoreReader.shared.stopAutoRefresh()
@@ -54,6 +59,79 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             flock(lockFD, LOCK_UN)
             close(lockFD)
         }
+    }
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.image = NSImage(
+                systemSymbolName: "sparkles",
+                accessibilityDescription: "CodexIsland"
+            )
+            button.image?.isTemplate = true
+            button.toolTip = "CodexIsland：打开管家工作台"
+        }
+
+        let menu = NSMenu()
+        menu.addItem(menuItem("打开工作台", icon: "rectangle.and.pencil.and.ellipsis", action: #selector(openWorkbench)))
+        menu.addItem(menuItem("管家 Agent 对话", icon: "bubble.left.and.bubble.right.fill", action: #selector(openAgent)))
+        menu.addItem(menuItem("任务看板", icon: "rectangle.3.group.fill", action: #selector(openTaskBoard)))
+        menu.addItem(menuItem("Codex 会话", icon: "terminal.fill", action: #selector(openSessions)))
+        menu.addItem(.separator())
+        menu.addItem(menuItem("显示灵动岛", icon: "island", action: #selector(showNotch)))
+        menu.addItem(menuItem("刷新任务数据", icon: "arrow.clockwise", action: #selector(refreshData)))
+        menu.addItem(.separator())
+        menu.addItem(menuItem("退出 CodexIsland", icon: "power", action: #selector(quitApp)))
+        item.menu = menu
+        statusItem = item
+    }
+
+    private func menuItem(_ title: String, icon: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.image = NSImage(systemSymbolName: icon, accessibilityDescription: title)
+        return item
+    }
+
+    @objc private func openWorkbench() {
+        Task { @MainActor in
+            WorkbenchWindowManager.shared.open(section: .agent)
+        }
+    }
+
+    @objc private func openAgent() {
+        Task { @MainActor in
+            WorkbenchWindowManager.shared.open(section: .agent)
+        }
+    }
+
+    @objc private func openTaskBoard() {
+        Task { @MainActor in
+            WorkbenchWindowManager.shared.open(section: .tasks)
+        }
+    }
+
+    @objc private func openSessions() {
+        Task { @MainActor in
+            WorkbenchWindowManager.shared.open(section: .sessions)
+        }
+    }
+
+    @objc private func showNotch() {
+        Task { @MainActor in
+            WindowManager.shared.showNotchWindow()
+        }
+    }
+
+    @objc private func refreshData() {
+        Task { @MainActor in
+            TaskStoreReader.shared.refresh()
+            CodexAppServerClient.shared.fetchThreads()
+        }
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
     }
 
     private func acquireSingleInstanceLock() -> Bool {
