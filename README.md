@@ -85,6 +85,27 @@ open .build/CodexIsland.app
 ~/Library/Application Support/CodexIsland/tasks.sqlite3
 ```
 
+可用环境变量：
+
+```text
+CODEX_EXECUTABLE=/opt/homebrew/bin/codex
+CODEXISLAND_MANAGER_SESSION_ID=<固定的管家 Thread ID>
+CODEXISLAND_MANAGER_PROJECT=/path/to/manager/project
+CODEXISLAND_TASK_DB=~/Library/Application Support/CodexIsland/tasks.sqlite3
+```
+
+未配置 `CODEXISLAND_MANAGER_SESSION_ID` 时，工作台会显示明确错误，不会自动切换到其他 Codex 会话。
+
+## 🧪 验证
+
+```bash
+swift build
+swift test
+./Scripts/package-app.sh
+```
+
+测试使用脱敏 App Server fixture、mock Agent 和 mock 语音供应商，不需要真实 API Key。
+
 ---
 
 ## 📄 开源许可

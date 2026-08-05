@@ -56,9 +56,24 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
     }
 
     private func connectToServer() async throws {
-        if connection != nil {
+        if connection != nil, connectionState == "connected" {
             connectionState = "connected"
             return
+        }
+
+        if connection != nil, connectionState == "connecting" {
+            for _ in 0..<100 {
+                if connectionState == "connected" { return }
+                if connectionState == "error" { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            if connectionState == "connected" { return }
+            if connectionState == "error" {
+                throw CodexAppServerError.connection(lastError ?? "初始化失败")
+            }
+            connection?.stop()
+            connection = nil
+            sessionReader = nil
         }
 
         connectionState = "connecting"
@@ -77,19 +92,28 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
 
         connection = appServerConnection
         sessionReader = CodexSessionReader(connection: appServerConnection)
-        _ = try await appServerConnection.request(
-            method: "initialize",
-            params: [
-                "clientInfo": [
-                    "name": "CodexIsland",
-                    "title": "CodexIsland Agent Workbench",
-                    "version": "2.0.0"
-                ],
-                "capabilities": [
-                    "experimentalApi": true
+        do {
+            _ = try await appServerConnection.request(
+                method: "initialize",
+                params: [
+                    "clientInfo": [
+                        "name": "CodexIsland",
+                        "title": "CodexIsland Agent Workbench",
+                        "version": "2.0.0"
+                    ],
+                    "capabilities": [
+                        "experimentalApi": true
+                    ]
                 ]
-            ]
-        )
+            )
+        } catch {
+            appServerConnection.stop()
+            connection = nil
+            sessionReader = nil
+            connectionState = "error"
+            lastError = error.localizedDescription
+            throw error
+        }
         appServerConnection.notify(method: "initialized")
         connectionState = "connected"
         fetchThreads()
@@ -321,14 +345,16 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
                     result: ["decision": approved ? "accept" : "decline"]
                 )
             }
+            let event = CodexAgentEvent(
+                kind: .approvalRequired,
+                threadId: string(params, keys: ["threadId", "thread_id"]),
+                text: method,
+                status: "waiting"
+            )
+            emit(event)
             NotificationCenter.default.post(
                 name: .codexAgentEvent,
-                object: CodexAgentEvent(
-                    kind: .approvalRequired,
-                    threadId: string(params, keys: ["threadId", "thread_id"]),
-                    text: method,
-                    status: "waiting"
-                )
+                object: event
             )
             SessionStateStore.shared.setPendingApproval(approval)
             return

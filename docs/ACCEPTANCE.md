@@ -58,3 +58,15 @@
 - TalkHead 可以只订阅 `AgentChatEvent`。
 - TalkHead 不需要直接了解 Codex JSON-RPC。
 - 增加语音或头像事件不会改变 Task 和 TaskSession 模型。
+
+## 8. Agent 语音
+
+- 语音入口只出现在 Agent 对话，不出现在任务内 Codex 会话。
+- 默认按住说话，可选免提；松开后才提交 final transcript。
+- partial transcript 不会发送给 Agent。
+- 同一语音轮次只发送一次 final transcript。
+- Agent 回复完成后才进行 TTS，不对每个增量重复合成。
+- 用户开始下一轮说话时，TTS 立即停止，生成中的 Agent turn 被取消。
+- 语音错误不会伪造“Agent 已收到”，文字对话仍可继续。
+- 原始录音不落盘，凭据只存在 Keychain。
+- 阿里云实时 ASR/VAD/TTS 契约未验证时，界面显示阻塞，不静默替换供应商。

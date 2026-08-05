@@ -9,7 +9,7 @@ public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
     private var process: Process?
     private var inputPipe: Pipe?
     private var outputPipe: Pipe?
-    private var bufferedOutput = Data()
+    private var decoder = CodexNDJSONDecoder()
     private var nextRequestId = 1
     private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
     private var pendingTimeouts: [Int: DispatchWorkItem] = [:]
@@ -36,6 +36,8 @@ public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
         process.arguments = ["app-server", "--listen", "stdio://"]
         let input = Pipe()
         let output = Pipe()
+        decoder = CodexNDJSONDecoder()
+        nextRequestId = 1
         process.standardInput = input
         process.standardOutput = output
         process.standardError = Pipe()
@@ -165,22 +167,21 @@ public final class CodexAppServerConnection: NSObject, @unchecked Sendable {
     }
 
     private func consume(data: Data) {
-        bufferedOutput.append(data)
-        while let newline = bufferedOutput.firstIndex(of: 0x0A) {
-            let line = bufferedOutput.prefix(upTo: newline)
-            bufferedOutput.removeSubrange(...newline)
-            guard !line.isEmpty else { continue }
-            handle(line: Data(line))
-        }
+        decoder.append(data).forEach(handle)
     }
 
-    private func handle(line: Data) {
-        guard let object = try? JSONSerialization.jsonObject(with: line),
-              let message = object as? [String: Any] else {
-            return
+    private func handle(_ message: [String: Any]) {
+
+        let responseID: Int?
+        if let id = message["id"] as? Int {
+            responseID = id
+        } else if let number = message["id"] as? NSNumber {
+            responseID = number.intValue
+        } else {
+            responseID = nil
         }
 
-        if let id = message["id"] as? Int, pending[id] != nil {
+        if let id = responseID, pending[id] != nil {
             guard let continuation = pending.removeValue(forKey: id) else { return }
             pendingTimeouts.removeValue(forKey: id)?.cancel()
             if let error = message["error"] as? [String: Any] {
