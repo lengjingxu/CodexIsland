@@ -222,26 +222,25 @@ public struct TaskBoardView: View {
                     description: Text("任务由管家 Agent 工具写入本机任务库；这里不提供任务内聊天输入。")
                 )
             } else {
-                List {
-                    ForEach(filteredTasks) { task in
-                        Button {
-                            selectedTaskID = task.id
-                        } label: {
-                            TaskBoardRow(task: task, isSelected: selectedTaskID == task.id)
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        ForEach(projectGroups) { group in
+                            ProjectKanbanSection(
+                                group: group,
+                                statuses: visibleStatuses,
+                                onSelect: { task in
+                                    selectedTaskID = task.id
+                                }
+                            )
                         }
-                        .buttonStyle(.plain)
-                        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                     }
+                    .padding(22)
                 }
-                .listStyle(.inset)
             }
         }
-        .onAppear {
-            if selectedTaskID == nil {
-                selectedTaskID = filteredTasks.first?.id
-            }
-        }
-        .sheet(item: selectedTaskBinding) { task in
+        .sheet(item: selectedTaskBinding, onDismiss: {
+            selectedTaskID = nil
+        }) { task in
             TaskDetailView(task: task, taskStore: taskStore)
                 .frame(minWidth: 760, minHeight: 620)
         }
@@ -264,6 +263,23 @@ public struct TaskBoardView: View {
         }
     }
 
+    private var visibleStatuses: [String] {
+        statusFilter == "all" ? Self.statuses : [statusFilter]
+    }
+
+    private var projectGroups: [TaskProjectGroup] {
+        Dictionary(grouping: filteredTasks, by: \.projectId)
+            .compactMap { projectId, tasks in
+                guard let firstTask = tasks.first else { return nil }
+                return TaskProjectGroup(
+                    id: projectId,
+                    name: firstTask.projectName.isEmpty ? projectId : firstTask.projectName,
+                    tasks: tasks.sorted { $0.updatedAt > $1.updatedAt }
+                )
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
     private var selectedTaskBinding: Binding<StoredTask?> {
         Binding(
             get: { taskStore.tasks.first(where: { $0.id == selectedTaskID }) },
@@ -272,52 +288,168 @@ public struct TaskBoardView: View {
     }
 }
 
-private struct TaskBoardRow: View {
-    let task: StoredTask
-    let isSelected: Bool
+private struct TaskProjectGroup: Identifiable {
+    let id: String
+    let name: String
+    let tasks: [StoredTask]
+}
+
+private struct ProjectKanbanSection: View {
+    let group: TaskProjectGroup
+    let statuses: [String]
+    let onSelect: (StoredTask) -> Void
+
+    private var runningCount: Int {
+        group.tasks.filter { ["running", "active", "executing"].contains($0.status.lowercased()) }.count
+    }
 
     var body: some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 3)
-                .fill(WorkbenchFormatters.statusColor(task.status))
-                .frame(width: 5)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(task.title)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer()
-                    WorkbenchStatusBadge(status: task.status)
-                }
-                Text(task.goal)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "folder.fill")
+                    .foregroundStyle(.blue)
+                Text(group.name)
+                    .font(.headline)
+                Text("\(group.tasks.count) 项")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                HStack(spacing: 8) {
-                    Label(task.projectName, systemImage: "folder")
-                    Label("\(task.sessionCount) 个会话", systemImage: "terminal")
-                    Spacer()
-                    Text(WorkbenchFormatters.time(task.updatedAt))
+                if runningCount > 0 {
+                    Text("\(runningCount) 个进行中")
+                        .font(.caption)
+                        .foregroundStyle(.blue)
                 }
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+                Spacer()
+            }
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(statuses, id: \.self) { status in
+                        KanbanStatusColumn(
+                            status: status,
+                            tasks: group.tasks.filter { $0.status.lowercased() == status },
+                            onSelect: onSelect
+                        )
+                    }
+                }
+                .padding(.vertical, 2)
             }
         }
-        .padding(10)
-        .background(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct KanbanStatusColumn: View {
+    let status: String
+    let tasks: [StoredTask]
+    let onSelect: (StoredTask) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(WorkbenchFormatters.statusColor(status))
+                    .frame(width: 8, height: 8)
+                Text(WorkbenchFormatters.status(status))
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(tasks.count)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+
+            if tasks.isEmpty {
+                Text("暂无任务")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, minHeight: 74, alignment: .center)
+            } else {
+                ForEach(tasks) { task in
+                    Button {
+                        onSelect(task)
+                    } label: {
+                        KanbanTaskCard(task: task)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 258, alignment: .topLeading)
+        .background(.thinMaterial)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct KanbanTaskCard: View {
+    let task: StoredTask
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(task.title)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
+            }
+
+            Text(task.goal)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+
+            if let nextAction = task.nextAction,
+               !nextAction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(nextAction)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 7) {
+                Label("\(task.sessionCount)", systemImage: "terminal")
+                Spacer()
+                Text(WorkbenchFormatters.time(task.updatedAt))
+            }
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
+        .background(Color.secondary.opacity(0.09))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9))
     }
 }
 
 public struct TaskDetailView: View {
     let task: StoredTask
     @ObservedObject var taskStore: TaskStoreReader
+    @Environment(\.dismiss) private var dismiss
     @State private var selectedSession: StoredTaskSession?
 
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Label("返回任务列表", systemImage: "chevron.left")
+                    }
+                    .buttonStyle(.bordered)
+                    Spacer()
+                }
+
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(task.title)
