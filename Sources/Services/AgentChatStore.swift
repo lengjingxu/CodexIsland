@@ -18,6 +18,8 @@ public final class AgentChatStore: ObservableObject {
     private var hasStarted = false
     private var streamingMessageID: String?
     private var lastEventKey: String?
+    private var managerConversationId: String?
+    private var managerDatabaseURL: URL?
 
     public init(transport: AgentChatTransport? = nil) {
         self.transport = transport ?? CodexAppServerClient.shared
@@ -48,6 +50,14 @@ public final class AgentChatStore: ObservableObject {
         do {
             let managerSessionId = try await resolveManagerSessionId()
             try await transport.connect(managerSessionId: managerSessionId)
+            if transport is CodexAppServerClient {
+                let databaseURL = CodexIslandConfiguration.current.taskDatabaseURL
+                managerConversationId = try TaskBoardSyncStore.ensureConversation(
+                    managerSessionId: managerSessionId,
+                    databaseURL: databaseURL
+                )
+                managerDatabaseURL = databaseURL
+            }
             connectionState = "已连接"
             await restoreHistory()
         } catch {
@@ -83,6 +93,7 @@ public final class AgentChatStore: ObservableObject {
         do {
             let history = try await transport.loadHistory()
             messages = history
+            persistMessages(history)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -95,6 +106,7 @@ public final class AgentChatStore: ObservableObject {
 
         let userMessage = AgentMessage(role: .user, text: trimmed)
         messages.append(userMessage)
+        persistMessage(userMessage)
         isSending = true
         errorMessage = nil
         activityText = "正在发送给管家 Agent…"
@@ -215,6 +227,24 @@ public final class AgentChatStore: ObservableObject {
         guard let id = streamingMessageID,
               let index = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[index].isStreaming = false
+        persistMessage(messages[index])
         streamingMessageID = nil
+    }
+
+    private func persistMessages(_ values: [AgentMessage]) {
+        values.forEach(persistMessage)
+    }
+
+    private func persistMessage(_ message: AgentMessage) {
+        guard let managerConversationId, let managerDatabaseURL else { return }
+        do {
+            try TaskBoardSyncStore.appendAgentMessage(
+                conversationId: managerConversationId,
+                message: message,
+                databaseURL: managerDatabaseURL
+            )
+        } catch {
+            CodexIslandFileLog.write("agent message index failed: \(error.localizedDescription)")
+        }
     }
 }

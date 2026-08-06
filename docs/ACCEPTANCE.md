@@ -54,6 +54,11 @@
 - Session 结束但验收证据不完整时，Task 不得显示为 `completed`。
 - 本地 Commit、CI 成功、部署成功和线上验证分别展示。
 - 多个项目的同名任务可以被区分。
+- 每次 TaskSession 状态变化都会追加事件；没有新事件时五秒轮询不会重复发送管家消息。
+- 相同事件 ID 只进入一次 `agent_sync_outbox`，分析批次带有稳定 `run_id` 和事件游标。
+- 管家分析收到对应 `turn/completed` 后，批次才进入 `acknowledged`；发送失败会保留可重试状态。
+- 并发更新 Task 时 revision 冲突不会静默覆盖，`completed` 缺少验收条件或 Evidence 会被工具拒绝。
+- 继续任务复用原 Task；重启创建新的 TaskSession attempt 并保留 parent_session_id；结束 Session 不自动完成 Task。
 
 ## 7. TalkHead 兼容性
 

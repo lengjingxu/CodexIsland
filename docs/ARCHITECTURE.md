@@ -12,6 +12,8 @@ flowchart TD
 
     M --> AT[agent 工具和 Skill]
     AT --> DB[(SQLite 任务库)]
+    DB --> O[analysis_runs + agent_sync_outbox]
+    O --> M
 
     I --> R[只读 TaskStore Reader]
     R --> DB
@@ -96,6 +98,8 @@ Agent 工具不运行常驻独立 Agent 服务。
 - `SessionStateStore.swift` 中的 `TaskProgressState` 改成会话状态投影，不作为长期 Task 主模型。
 - `TaskListCardView.swift` 保留为灵动岛摘要视图，完整看板放到独立 SwiftUI 窗口。
 - `LocalIPCServer.swift` 仅保留状态事件、刷新和本地通知语义，不承载 Agent 对话协议。
+- `TaskSessionMonitor.swift` 负责周期性触发只读会话观察；状态变化先写 `Event`，再由 `TaskBoardSyncStore` 合并为管家分析批次。
+- `TaskBoardSyncStore.swift` 负责 outbox、分析运行、事件游标和 AgentConversation 的本地同步索引，不调用模型。
 
 ## 4. 故障原则
 

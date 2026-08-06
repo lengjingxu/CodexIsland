@@ -10,6 +10,9 @@
     "projectId": { "type": ["string", "null"] },
     "role": { "const": "manager" },
     "status": { "type": "string" },
+    "lastSeenEventId": { "type": ["string", "null"] },
+    "lastSyncedTaskRevision": { "type": "integer", "minimum": 0 },
+    "analysisCursor": { "type": ["string", "null"] },
     "lastMessageAt": { "type": ["string", "null"], "format": "date-time" },
     "lastEventAt": { "type": ["string", "null"], "format": "date-time" }
   },

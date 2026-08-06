@@ -168,6 +168,8 @@ public struct TaskBoardView: View {
     @State private var projectFilter = "all"
     @State private var statusFilter = "all"
     @State private var selectedTaskID: String?
+    @State private var isRequestingAnalysis = false
+    @State private var analysisRequestMessage: String?
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -182,6 +184,22 @@ public struct TaskBoardView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if taskStore.tasks.contains(where: { $0.status == "inbox" }) {
+                    Button {
+                        requestTaskBoardAnalysis()
+                    } label: {
+                        if isRequestingAnalysis {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Label("让管家分析", systemImage: "sparkles")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isRequestingAnalysis)
+                    .help("把待分析任务交给固定管家 Agent；不会向任务内 Codex 会话发送消息")
+                }
                 Text("\(filteredTasks.count) 项")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -210,6 +228,15 @@ public struct TaskBoardView: View {
             }
             .padding(.horizontal, 22)
             .padding(.bottom, 12)
+
+            if let analysisRequestMessage {
+                Text(analysisRequestMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 10)
+            }
 
             Divider()
 
@@ -285,6 +312,21 @@ public struct TaskBoardView: View {
             get: { taskStore.tasks.first(where: { $0.id == selectedTaskID }) },
             set: { selectedTaskID = $0?.id }
         )
+    }
+
+    private func requestTaskBoardAnalysis() {
+        guard !isRequestingAnalysis else { return }
+        isRequestingAnalysis = true
+        analysisRequestMessage = nil
+        Task { @MainActor in
+            do {
+                try await CodexAppServerClient.shared.requestTaskBoardAnalysis()
+                analysisRequestMessage = "已通知管家 Agent 分析待分析任务；结果会回写到看板。"
+            } catch {
+                analysisRequestMessage = "分析请求未发送：\(error.localizedDescription)"
+            }
+            isRequestingAnalysis = false
+        }
     }
 }
 
@@ -490,6 +532,21 @@ public struct TaskDetailView: View {
                 HStack(alignment: .top, spacing: 18) {
                     TaskFact(title: "当前结果", value: task.result ?? "尚未记录")
                     TaskFact(title: "下一步", value: task.nextAction ?? "由管家 Agent 汇总")
+                }
+
+                TaskDetailSection(title: "状态依据", icon: "checkmark.shield") {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(task.statusReason ?? "尚未记录状态判断依据")
+                        Text("来源：\(task.statusSource) · revision \(task.revision)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let analyzedAt = task.lastAnalyzedAt {
+                            Text("最近分析：\(WorkbenchFormatters.time(analyzedAt))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
                 }
 
                 TaskDetailSection(title: "关联 Codex 会话", icon: "terminal") {

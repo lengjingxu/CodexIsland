@@ -21,6 +21,8 @@ task_session_links
 agent_messages
 evidence
 events
+analysis_runs
+agent_sync_outbox
 ```
 
 ## 3. 写入和读取职责
@@ -47,7 +49,11 @@ events
 ## 5. 事件和一致性
 
 - Event 采用追加写入。
+- `analysis_runs` 记录一次管家分析批次；`agent_sync_outbox` 按事件 ID 去重并记录发送、确认和重试状态。
 - Task 的当前状态是事件和 Agent 判断的投影。
+- Task 使用 `revision`、`status_source`、`status_reason` 和 `last_analyzed_at` 记录状态依据。
+- TaskSession 使用 `runtime_status`、`observed_at`、`last_event_id`、`attempt` 和 `parent_session_id` 记录会话生命周期。
+- AgentConversation 使用 `last_seen_event_id`、`last_synced_task_revision` 和 `analysis_cursor` 记录管家同步进度。
 - 重复事件通过 `eventId` 和 `sequence` 去重。
 - Agent 工具写入失败时返回错误，不报告成功。
 - 数据库不可用时，界面显示数据不可用和最后同步时间。

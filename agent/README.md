@@ -36,4 +36,5 @@ python3 agent/tools/task_board.py --help
 python3 agent/tools/task_board.py init
 python3 agent/tools/task_board.py list
 python3 agent/tools/history_search.py --help
+python3 agent/tools/task_board.py sync-status --manager-session-id <manager-thread-id>
 ```

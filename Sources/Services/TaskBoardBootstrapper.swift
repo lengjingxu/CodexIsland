@@ -222,6 +222,7 @@ enum TaskBoardSQLite {
             """
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
+            PRAGMA busy_timeout = 5000;
             CREATE TABLE IF NOT EXISTS projects (
                 project_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -237,6 +238,10 @@ enum TaskBoardSQLite {
                 title TEXT NOT NULL,
                 goal TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'inbox',
+                revision INTEGER NOT NULL DEFAULT 0,
+                status_source TEXT NOT NULL DEFAULT 'import',
+                status_reason TEXT,
+                last_analyzed_at TEXT,
                 priority TEXT NOT NULL DEFAULT 'normal',
                 acceptance_criteria TEXT NOT NULL DEFAULT '[]',
                 result TEXT,
@@ -252,6 +257,9 @@ enum TaskBoardSQLite {
                 project_id TEXT,
                 role TEXT NOT NULL DEFAULT 'manager',
                 status TEXT NOT NULL DEFAULT 'active',
+                last_seen_event_id TEXT,
+                last_synced_task_revision INTEGER NOT NULL DEFAULT 0,
+                analysis_cursor TEXT,
                 last_message_at TEXT,
                 last_event_at TEXT,
                 FOREIGN KEY(project_id) REFERENCES projects(project_id)
@@ -263,6 +271,12 @@ enum TaskBoardSQLite {
                 task_id TEXT,
                 role TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'active',
+                runtime_status TEXT,
+                observed_at TEXT,
+                last_event_id TEXT,
+                attempt INTEGER NOT NULL DEFAULT 1,
+                parent_session_id TEXT,
+                end_reason TEXT,
                 title TEXT,
                 workspace TEXT,
                 deep_link TEXT,
@@ -314,6 +328,34 @@ enum TaskBoardSQLite {
                 FOREIGN KEY(task_id) REFERENCES tasks(task_id),
                 FOREIGN KEY(session_id) REFERENCES task_sessions(session_id)
             );
+            CREATE TABLE IF NOT EXISTS analysis_runs (
+                run_id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                task_ids_json TEXT NOT NULL DEFAULT '[]',
+                event_cursor TEXT,
+                manager_turn_id TEXT,
+                status TEXT NOT NULL DEFAULT 'queued',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_retry_at TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                sent_at TEXT,
+                acknowledged_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS agent_sync_outbox (
+                event_id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                analysis_run_id TEXT,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'queued',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_retry_at TEXT,
+                sent_at TEXT,
+                acknowledged_at TEXT,
+                last_error TEXT,
+                FOREIGN KEY(analysis_run_id) REFERENCES analysis_runs(run_id)
+            );
             CREATE VIRTUAL TABLE IF NOT EXISTS tasks_fts USING fts5(
                 task_id UNINDEXED,
                 project_id UNINDEXED,
@@ -321,6 +363,49 @@ enum TaskBoardSQLite {
             );
             """
         )
+        try migrateSchema(database)
+    }
+
+    /// Adds columns introduced after the first public database schema. SQLite
+    /// does not apply new columns to an existing `CREATE TABLE IF NOT EXISTS`,
+    /// so migrations must be explicit and idempotent.
+    private static func migrateSchema(_ database: OpaquePointer) throws {
+        let columns: [(String, String, String)] = [
+            ("tasks", "revision", "INTEGER NOT NULL DEFAULT 0"),
+            ("tasks", "status_source", "TEXT NOT NULL DEFAULT 'import'"),
+            ("tasks", "status_reason", "TEXT"),
+            ("tasks", "last_analyzed_at", "TEXT"),
+            ("agent_conversations", "last_seen_event_id", "TEXT"),
+            ("agent_conversations", "last_synced_task_revision", "INTEGER NOT NULL DEFAULT 0"),
+            ("agent_conversations", "analysis_cursor", "TEXT"),
+            ("task_sessions", "runtime_status", "TEXT"),
+            ("task_sessions", "observed_at", "TEXT"),
+            ("task_sessions", "last_event_id", "TEXT"),
+            ("task_sessions", "attempt", "INTEGER NOT NULL DEFAULT 1"),
+            ("task_sessions", "parent_session_id", "TEXT"),
+            ("task_sessions", "end_reason", "TEXT")
+        ]
+
+        for (table, column, definition) in columns where !hasColumn(database, table: table, column: column) {
+            try exec(database, "ALTER TABLE \(table) ADD COLUMN \(column) \(definition);")
+        }
+
+        try exec(database, "PRAGMA user_version = 2;")
+    }
+
+    private static func hasColumn(_ database: OpaquePointer, table: String, column: String) -> Bool {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "PRAGMA table_info(\(table));", -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            return false
+        }
+        defer { sqlite3_finalize(statement) }
+
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let name = sqlite3_column_text(statement, 1) else { continue }
+            if String(cString: name) == column { return true }
+        }
+        return false
     }
 
     static func existingCodexThreadIds(at databaseURL: URL) throws -> Set<String> {
@@ -360,6 +445,7 @@ enum TaskBoardSQLite {
         defer { sqlite3_close(database) }
 
         try exec(database, "PRAGMA foreign_keys = ON;")
+        try exec(database, "PRAGMA busy_timeout = 5000;")
         try exec(database, "BEGIN IMMEDIATE;")
         var committed = false
         defer {
@@ -415,7 +501,14 @@ enum TaskBoardSQLite {
 
             try run(
                 database,
-                "UPDATE tasks SET status = 'inbox', updated_at = ? WHERE task_id = ?;",
+                """
+                UPDATE tasks
+                SET status = 'inbox', revision = revision + 1,
+                    status_source = 'import',
+                    status_reason = 'Codex 会话未加载，等待管家语义分析',
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
                 .text(timestamp), .text(taskId)
             )
 
@@ -462,6 +555,7 @@ enum TaskBoardSQLite {
         defer { sqlite3_close(database) }
 
         try exec(database, "PRAGMA foreign_keys = ON;")
+        try exec(database, "PRAGMA busy_timeout = 5000;")
         try exec(database, "BEGIN IMMEDIATE;")
         var committed = false
         defer {
@@ -486,7 +580,8 @@ enum TaskBoardSQLite {
                          AND active.codex_thread_id <> s.codex_thread_id
                          AND lower(coalesce(active.status, '')) IN
                              ('active', 'running', 'started', 'in_progress', 'thinking', 'executing')
-                   )
+                   ),
+                   coalesce(s.last_event_at, '')
             FROM task_sessions s
             LEFT JOIN tasks t ON t.task_id = s.task_id
             WHERE s.codex_thread_id = ?;
@@ -513,24 +608,27 @@ enum TaskBoardSQLite {
         let previousTaskStatus = sqlite3_column_text(statement, 3).map(String.init(cString:)) ?? ""
         let hasAgentTaskUpdate = sqlite3_column_int(statement, 4) != 0
         let hasOtherActiveSession = sqlite3_column_int(statement, 5) != 0
+        let previousEventTimestamp = sqlite3_column_text(statement, 6).map(String.init(cString:)) ?? ""
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let eventTimestamp = ISO8601DateFormatter().string(from: lastEventAt)
         let summaryValue = summary ?? ""
 
         try run(
-            database,
-            """
-            UPDATE task_sessions
-            SET status = ?, title = ?, workspace = ?, summary = ?, last_event_at = ?
-            WHERE codex_thread_id = ?;
-            """,
-            .text(sessionStatus), .text(title), .text(workspace), .text(summaryValue),
-            .text(eventTimestamp), .text(codexThreadId)
-        )
+                database,
+                """
+                UPDATE task_sessions
+                SET status = ?, runtime_status = ?, title = ?, workspace = ?,
+                    summary = ?, observed_at = ?, last_event_at = ?
+                WHERE codex_thread_id = ?;
+                """,
+                .text(sessionStatus), .text(sessionStatus), .text(title), .text(workspace),
+                .text(summaryValue), .text(timestamp), .text(eventTimestamp), .text(codexThreadId)
+            )
 
-        if previousSessionStatus != sessionStatus {
-            let eventId = "event_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-            let payload = "{\"codex_thread_id\":\(jsonString(codexThreadId)),\"from\":\(jsonString(previousSessionStatus)),\"to\":\(jsonString(sessionStatus))}"
+            var observationEventId: String?
+            if previousSessionStatus != sessionStatus {
+                let eventId = "event_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+                let payload = "{\"codex_thread_id\":\(jsonString(codexThreadId)),\"from\":\(jsonString(previousSessionStatus)),\"to\":\(jsonString(sessionStatus))}"
             try run(
                 database,
                 """
@@ -539,9 +637,31 @@ enum TaskBoardSQLite {
                     payload_json, occurred_at
                 ) VALUES (?, ?, ?, 'session.status.reconciled', 'task_board.reconcile', ?, ?);
                 """,
-                .text(eventId), .text(taskId ?? ""), .text(sessionId), .text(payload), .text(timestamp)
-            )
-        }
+                    .text(eventId), taskId.map(SQLValue.text) ?? .null, .text(sessionId), .text(payload), .text(timestamp)
+                )
+                observationEventId = eventId
+            } else if !previousEventTimestamp.isEmpty, previousEventTimestamp != eventTimestamp {
+                let eventId = "event_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+                let payload = "{\"codex_thread_id\":\(jsonString(codexThreadId)),\"status\":\(jsonString(sessionStatus)),\"previous_event_at\":\(jsonString(previousEventTimestamp)),\"event_at\":\(jsonString(eventTimestamp))}"
+                try run(
+                    database,
+                    """
+                    INSERT INTO events(
+                        event_id, task_id, session_id, event_type, source,
+                        payload_json, occurred_at
+                    ) VALUES (?, ?, ?, 'session.output.updated', 'task_board.reconcile', ?, ?);
+                    """,
+                    .text(eventId), taskId.map(SQLValue.text) ?? .null, .text(sessionId), .text(payload), .text(timestamp)
+                )
+                observationEventId = eventId
+            }
+            if let observationEventId {
+                try run(
+                    database,
+                    "UPDATE task_sessions SET last_event_id = ? WHERE session_id = ?;",
+                    .text(observationEventId), .text(sessionId)
+                )
+            }
 
         if let taskId,
            !hasAgentTaskUpdate,
@@ -553,8 +673,15 @@ enum TaskBoardSQLite {
            nextTaskStatus != previousTaskStatus {
             try run(
                 database,
-                "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?;",
-                .text(nextTaskStatus), .text(timestamp), .text(taskId)
+                """
+                UPDATE tasks
+                SET status = ?, revision = revision + 1,
+                    status_source = 'runtime',
+                    status_reason = ?, updated_at = ?
+                WHERE task_id = ?;
+                """,
+                .text(nextTaskStatus), .text("Codex 会话状态：\(sessionStatus)"),
+                .text(timestamp), .text(taskId)
             )
 
             let eventId = "event_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
@@ -568,6 +695,11 @@ enum TaskBoardSQLite {
                 ) VALUES (?, ?, ?, 'task.status.reconciled', 'task_board.reconcile', ?, ?);
                 """,
                 .text(eventId), .text(taskId), .text(sessionId), .text(payload), .text(timestamp)
+            )
+            try run(
+                database,
+                "UPDATE task_sessions SET last_event_id = ? WHERE session_id = ?;",
+                .text(eventId), .text(sessionId)
             )
         }
 
@@ -611,6 +743,7 @@ enum TaskBoardSQLite {
         defer { sqlite3_close(database) }
 
         try exec(database, "PRAGMA foreign_keys = ON;")
+        try exec(database, "PRAGMA busy_timeout = 5000;")
         try exec(database, "BEGIN IMMEDIATE;")
         defer {
             // no-op; commit/rollback handled below
@@ -639,16 +772,30 @@ enum TaskBoardSQLite {
             """
             INSERT INTO tasks(
                 task_id, project_id, title, goal, status, priority,
-                acceptance_criteria, next_action, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'normal', '[]', ?, ?, ?)
+                status_source, status_reason, acceptance_criteria,
+                next_action, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'normal', ?, ?, '[]', ?, ?, ?)
             ON CONFLICT(task_id) DO UPDATE SET
                 title = excluded.title,
                 goal = excluded.goal,
-                status = excluded.status,
+                status = CASE
+                    WHEN tasks.status_source IN ('agent', 'manager') THEN tasks.status
+                    ELSE excluded.status
+                END,
+                revision = tasks.revision + 1,
+                status_source = CASE
+                    WHEN tasks.status_source IN ('agent', 'manager') THEN tasks.status_source
+                    ELSE 'import'
+                END,
+                status_reason = CASE
+                    WHEN tasks.status_source IN ('agent', 'manager') THEN tasks.status_reason
+                    ELSE '从 Codex TaskSession 导入，等待管家分析'
+                END,
                 next_action = excluded.next_action,
                 updated_at = excluded.updated_at;
             """,
             .text(taskId), .text(projectId), .text(title), .text(goal), .text(status),
+            .text("import"), .text("从 Codex TaskSession 导入，等待管家分析"),
             .text("在原生 Codex 中继续会话 \(codexThreadId)"), .text(timestamp), .text(timestamp)
         )
 
@@ -657,13 +804,16 @@ enum TaskBoardSQLite {
             """
             INSERT INTO task_sessions(
                 session_id, codex_thread_id, project_id, task_id, role, status,
-                title, workspace, deep_link, summary, started_at, last_event_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                runtime_status, observed_at, title, workspace, deep_link,
+                summary, started_at, last_event_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(codex_thread_id) DO UPDATE SET
                 project_id = excluded.project_id,
                 task_id = excluded.task_id,
                 role = excluded.role,
                 status = excluded.status,
+                runtime_status = excluded.runtime_status,
+                observed_at = excluded.observed_at,
                 title = excluded.title,
                 workspace = excluded.workspace,
                 deep_link = excluded.deep_link,
@@ -671,8 +821,9 @@ enum TaskBoardSQLite {
                 last_event_at = excluded.last_event_at;
             """,
             .text(sessionId), .text(codexThreadId), .text(projectId), .text(taskId),
-            .text(role), .text(sessionStatus), .text(title), .text(rootPath),
-            .text(deepLink), .text(summaryValue), .text(eventAt), .text(eventAt)
+            .text(role), .text(sessionStatus), .text(sessionStatus), .text(timestamp),
+            .text(title), .text(rootPath), .text(deepLink), .text(summaryValue),
+            .text(eventAt), .text(eventAt)
         )
 
         // Resolve the canonical session_id after upsert (conflict may keep old PK).
@@ -704,6 +855,11 @@ enum TaskBoardSQLite {
             """,
             .text(eventId), .text(taskId), .text(linkedSessionId), .text(payload), .text(timestamp)
         )
+        try run(
+            database,
+            "UPDATE task_sessions SET last_event_id = ? WHERE session_id = ?;",
+            .text(eventId), .text(linkedSessionId)
+        )
 
         let ftsContent = [title, goal, summaryValue].joined(separator: " ")
         try run(database, "DELETE FROM tasks_fts WHERE task_id = ?", .text(taskId))
@@ -718,6 +874,7 @@ enum TaskBoardSQLite {
 
     private enum SQLValue {
         case text(String)
+        case null
     }
 
     private static func run(_ database: OpaquePointer, _ sql: String, _ values: SQLValue...) throws {
@@ -732,6 +889,8 @@ enum TaskBoardSQLite {
             switch value {
             case .text(let text):
                 sqlite3_bind_text(statement, boundIndex, text, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            case .null:
+                sqlite3_bind_null(statement, boundIndex)
             }
         }
 
@@ -752,6 +911,8 @@ enum TaskBoardSQLite {
             switch value {
             case .text(let text):
                 sqlite3_bind_text(statement, boundIndex, text, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            case .null:
+                sqlite3_bind_null(statement, boundIndex)
             }
         }
         guard sqlite3_step(statement) == SQLITE_ROW else { return nil }

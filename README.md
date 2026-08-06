@@ -46,6 +46,7 @@ CodexIsland 不重新实现 Codex 的任务聊天客户端，不提供任务内 
 - [Agent 语音集成边界](docs/VOICE_INTEGRATION.md)
 - [任务会话集成](docs/TASK_SESSION_INTEGRATION.md)
 - [数据存储](docs/DATA_STORAGE.md)
+- [状态同步](docs/STATE_SYNC.md)
 - [验收标准](docs/ACCEPTANCE.md)
 - [实现路线图](docs/ROADMAP.md)
 

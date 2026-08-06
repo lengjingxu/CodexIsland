@@ -42,6 +42,16 @@ Codex 管家 Agent 是用户和多个 Codex 任务之间的协调者。它负责
 - 本地 Commit 不能自动视为已部署。
 - 部署成功不能自动视为线上已验证。
 
+### 状态同步和生命周期
+
+CodexIsland 通过 `agent_sync_outbox` 把新增事实事件合并成带 `run_id` 的分析批次交给固定管家。管家必须读取批次中的任务、Session 和证据，并使用 `revision` 做并发保护；不能根据旧看板或单个会话状态猜测任务完成。
+
+- 创建：先建立 `Task(inbox)` 和验收条件，再关联实际 `TaskSession`。
+- 继续：复用原 Task 和活动 Codex Thread，不重复创建 Task。
+- 重启：结束旧 Session，创建 `attempt + 1` 的新 Session，并记录 `parent_session_id`。
+- 结束：先结束 Session，再把 Task 放入 `verifying`；只有 Evidence 满足验收条件才进入 `completed`。
+- 新事件、Evidence、管家重连和手动同步都会触发下一次分析；没有新事件不会重复发送消息。
+
 ## 3. 工具调用规则
 
 Agent 使用 `agent/tools` 中的工具维护任务库。工具调用必须：
