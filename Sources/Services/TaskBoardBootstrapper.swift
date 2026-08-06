@@ -5,12 +5,20 @@ public struct TaskBoardBootstrapReport: Equatable, Sendable {
     public let importedTasks: Int
     public let importedSessions: Int
     public let skippedSessions: Int
+    public let reclassifiedTasks: Int
     public let databasePath: String
 
-    public init(importedTasks: Int, importedSessions: Int, skippedSessions: Int, databasePath: String) {
+    public init(
+        importedTasks: Int,
+        importedSessions: Int,
+        skippedSessions: Int,
+        reclassifiedTasks: Int = 0,
+        databasePath: String
+    ) {
         self.importedTasks = importedTasks
         self.importedSessions = importedSessions
         self.skippedSessions = skippedSessions
+        self.reclassifiedTasks = reclassifiedTasks
         self.databasePath = databasePath
     }
 }
@@ -42,6 +50,7 @@ public enum TaskBoardBootstrapper {
 
         let managerId = managerSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let managerProject = (managerProjectPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let reclassifiedTasks = try TaskBoardSQLite.reclassifyUnanalyzedImportedTasks(at: databaseURL)
         let existingThreadIds = try TaskBoardSQLite.existingCodexThreadIds(at: databaseURL)
 
         var importedTasks = 0
@@ -67,6 +76,18 @@ public enum TaskBoardBootstrapper {
                 continue
             }
             if existingThreadIds.contains(thread.id) {
+                try TaskBoardSQLite.reconcileExistingThread(
+                    databaseURL: databaseURL,
+                    codexThreadId: thread.id,
+                    derivedTaskStatus: TaskBoardStatusResolver.taskStatus(for: thread.status),
+                    sessionStatus: TaskBoardStatusResolver.sessionStatus(for: thread.status),
+                    title: cleanedTitle(thread.displayName),
+                    workspace: thread.cwd,
+                    summary: thread.preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? nil
+                        : String(thread.preview.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500)),
+                    lastEventAt: thread.updatedAt
+                )
                 skipped += 1
                 continue
             }
@@ -75,7 +96,7 @@ public enum TaskBoardBootstrapper {
             let projectName = thread.workspaceName
             let title = cleanedTitle(thread.displayName)
             let goal = cleanedGoal(thread.preview, fallbackTitle: title)
-            let status = taskStatus(for: thread.status)
+            let status = TaskBoardStatusResolver.taskStatus(for: thread.status)
             let role = sessionRole(for: thread)
             let taskId = "task_\(stableToken(thread.id))"
             let sessionId = "session_\(stableToken(thread.id))"
@@ -94,7 +115,7 @@ public enum TaskBoardBootstrapper {
                     sessionId: sessionId,
                     codexThreadId: thread.id,
                     role: role,
-                    sessionStatus: normalizeSessionStatus(thread.status),
+                    sessionStatus: TaskBoardStatusResolver.sessionStatus(for: thread.status),
                     summary: summary.isEmpty ? nil : String(summary.prefix(500)),
                     lastEventAt: thread.updatedAt
                 )
@@ -118,10 +139,12 @@ public enum TaskBoardBootstrapper {
             importedTasks: importedTasks,
             importedSessions: importedSessions,
             skippedSessions: skipped,
+            reclassifiedTasks: reclassifiedTasks,
             databasePath: databaseURL.path
         )
         CodexIslandFileLog.write(
-            "task board bootstrap importedTasks=\(report.importedTasks) importedSessions=\(report.importedSessions) skipped=\(report.skippedSessions)"
+            "task board bootstrap importedTasks=\(report.importedTasks) importedSessions=\(report.importedSessions) " +
+                "reclassifiedTasks=\(report.reclassifiedTasks) skipped=\(report.skippedSessions)"
         )
         return report
     }
@@ -152,38 +175,6 @@ public enum TaskBoardBootstrapper {
             return "从活跃 Codex 会话初始化：\(fallbackTitle)"
         }
         return String(trimmed.prefix(800))
-    }
-
-    private static func taskStatus(for threadStatus: String) -> String {
-        switch threadStatus.lowercased() {
-        case "active", "running", "in_progress", "thinking", "executing", "processing":
-            return "running"
-        case "waiting", "waiting_user", "approvalrequired", "approval_required":
-            return "waiting_user"
-        case "error", "failed":
-            return "blocked"
-        case "completed", "stop", "stopped":
-            return "verifying"
-        case "notloaded", "not_loaded", "idle":
-            return "planning"
-        default:
-            return "inbox"
-        }
-    }
-
-    private static func normalizeSessionStatus(_ threadStatus: String) -> String {
-        switch threadStatus.lowercased() {
-        case "active", "running", "in_progress", "thinking", "executing", "processing":
-            return "active"
-        case "waiting", "waiting_user":
-            return "waiting"
-        case "error", "failed":
-            return "error"
-        case "completed", "stop", "stopped":
-            return "completed"
-        default:
-            return threadStatus.isEmpty ? "unknown" : threadStatus.lowercased()
-        }
     }
 
     private static func sessionRole(for thread: CodexThreadSummary) -> String {
@@ -354,6 +345,246 @@ enum TaskBoardSQLite {
             }
         }
         return values
+    }
+
+    /// Reclassifies legacy imports that were incorrectly labeled as planning
+    /// only because their Codex thread was not loaded into the App Server.
+    /// Agent-authored task updates are protected by the task.updated event.
+    static func reclassifyUnanalyzedImportedTasks(at databaseURL: URL) throws -> Int {
+        var database: OpaquePointer?
+        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(databaseURL.path, &database, flags, nil) == SQLITE_OK,
+              let database else {
+            throw storeError("无法打开任务数据库重分类")
+        }
+        defer { sqlite3_close(database) }
+
+        try exec(database, "PRAGMA foreign_keys = ON;")
+        try exec(database, "BEGIN IMMEDIATE;")
+        var committed = false
+        defer {
+            if !committed {
+                sqlite3_exec(database, "ROLLBACK;", nil, nil, nil)
+            }
+        }
+
+        let query = """
+            SELECT t.task_id, s.session_id, s.codex_thread_id
+            FROM tasks t
+            JOIN task_sessions s ON s.task_id = t.task_id
+            WHERE t.status = 'planning'
+              AND lower(coalesce(s.status, '')) IN ('notloaded', 'not_loaded', 'idle', 'unknown')
+              AND EXISTS (
+                  SELECT 1 FROM events imported
+                  WHERE imported.task_id = t.task_id
+                    AND imported.event_type = 'session.imported'
+                    AND imported.source = 'task_board.bootstrap'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM events updated
+                  WHERE updated.task_id = t.task_id
+                    AND updated.event_type = 'task.updated'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM task_sessions active
+                  WHERE active.task_id = t.task_id
+                    AND lower(coalesce(active.status, '')) IN
+                        ('active', 'running', 'started', 'in_progress', 'thinking', 'executing')
+              );
+            """
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw storeError(String(cString: sqlite3_errmsg(database)))
+        }
+        defer { sqlite3_finalize(statement) }
+
+        var reclassified = 0
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let taskCString = sqlite3_column_text(statement, 0),
+                  let sessionCString = sqlite3_column_text(statement, 1),
+                  let threadCString = sqlite3_column_text(statement, 2) else {
+                continue
+            }
+
+            let taskId = String(cString: taskCString)
+            let sessionId = String(cString: sessionCString)
+            let threadId = String(cString: threadCString)
+            let timestamp = ISO8601DateFormatter().string(from: Date())
+
+            try run(
+                database,
+                "UPDATE tasks SET status = 'inbox', updated_at = ? WHERE task_id = ?;",
+                .text(timestamp), .text(taskId)
+            )
+
+            let eventId = "event_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            let payload = "{\"from\":\"planning\",\"to\":\"inbox\",\"reason\":\"codex_thread_not_loaded\",\"codex_thread_id\":\(jsonString(threadId))}"
+            try run(
+                database,
+                """
+                INSERT INTO events(
+                    event_id, task_id, session_id, event_type, source,
+                    payload_json, occurred_at
+                ) VALUES (?, ?, ?, 'task.status.reclassified', 'task_board.bootstrap', ?, ?);
+                """,
+                .text(eventId), .text(taskId), .text(sessionId), .text(payload), .text(timestamp)
+            )
+            reclassified += 1
+        }
+
+        try exec(database, "COMMIT;")
+        committed = true
+        return reclassified
+    }
+
+    /// Updates the read-only session projection from the latest thread/list
+    /// result. Task status is changed only when there is no Agent-authored
+    /// task.updated event, and an unloaded thread never downgrades a task that
+    /// was previously observed in a stronger state.
+    static func reconcileExistingThread(
+        databaseURL: URL,
+        codexThreadId: String,
+        derivedTaskStatus: String,
+        sessionStatus: String,
+        title: String,
+        workspace: String,
+        summary: String?,
+        lastEventAt: Date
+    ) throws {
+        var database: OpaquePointer?
+        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(databaseURL.path, &database, flags, nil) == SQLITE_OK,
+              let database else {
+            throw storeError("无法打开任务数据库同步会话")
+        }
+        defer { sqlite3_close(database) }
+
+        try exec(database, "PRAGMA foreign_keys = ON;")
+        try exec(database, "BEGIN IMMEDIATE;")
+        var committed = false
+        defer {
+            if !committed {
+                sqlite3_exec(database, "ROLLBACK;", nil, nil, nil)
+            }
+        }
+
+        let query = """
+            SELECT s.session_id,
+                   s.task_id,
+                   s.status,
+                   coalesce(t.status, ''),
+                   EXISTS(
+                       SELECT 1 FROM events updated
+                       WHERE updated.task_id = s.task_id
+                         AND updated.event_type = 'task.updated'
+                   ),
+                   EXISTS(
+                       SELECT 1 FROM task_sessions active
+                       WHERE active.task_id = s.task_id
+                         AND active.codex_thread_id <> s.codex_thread_id
+                         AND lower(coalesce(active.status, '')) IN
+                             ('active', 'running', 'started', 'in_progress', 'thinking', 'executing')
+                   )
+            FROM task_sessions s
+            LEFT JOIN tasks t ON t.task_id = s.task_id
+            WHERE s.codex_thread_id = ?;
+            """
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw storeError(String(cString: sqlite3_errmsg(database)))
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, codexThreadId, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let sessionCString = sqlite3_column_text(statement, 0) else {
+            try exec(database, "COMMIT;")
+            committed = true
+            return
+        }
+
+        let sessionId = String(cString: sessionCString)
+        let taskId = sqlite3_column_text(statement, 1).map(String.init(cString:))
+        let previousSessionStatus = sqlite3_column_text(statement, 2).map(String.init(cString:)) ?? "unknown"
+        let previousTaskStatus = sqlite3_column_text(statement, 3).map(String.init(cString:)) ?? ""
+        let hasAgentTaskUpdate = sqlite3_column_int(statement, 4) != 0
+        let hasOtherActiveSession = sqlite3_column_int(statement, 5) != 0
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let eventTimestamp = ISO8601DateFormatter().string(from: lastEventAt)
+        let summaryValue = summary ?? ""
+
+        try run(
+            database,
+            """
+            UPDATE task_sessions
+            SET status = ?, title = ?, workspace = ?, summary = ?, last_event_at = ?
+            WHERE codex_thread_id = ?;
+            """,
+            .text(sessionStatus), .text(title), .text(workspace), .text(summaryValue),
+            .text(eventTimestamp), .text(codexThreadId)
+        )
+
+        if previousSessionStatus != sessionStatus {
+            let eventId = "event_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            let payload = "{\"codex_thread_id\":\(jsonString(codexThreadId)),\"from\":\(jsonString(previousSessionStatus)),\"to\":\(jsonString(sessionStatus))}"
+            try run(
+                database,
+                """
+                INSERT INTO events(
+                    event_id, task_id, session_id, event_type, source,
+                    payload_json, occurred_at
+                ) VALUES (?, ?, ?, 'session.status.reconciled', 'task_board.reconcile', ?, ?);
+                """,
+                .text(eventId), .text(taskId ?? ""), .text(sessionId), .text(payload), .text(timestamp)
+            )
+        }
+
+        if let taskId,
+           !hasAgentTaskUpdate,
+           !hasOtherActiveSession,
+           let nextTaskStatus = taskStatusToApply(
+               derivedTaskStatus: derivedTaskStatus,
+               previousTaskStatus: previousTaskStatus
+           ),
+           nextTaskStatus != previousTaskStatus {
+            try run(
+                database,
+                "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?;",
+                .text(nextTaskStatus), .text(timestamp), .text(taskId)
+            )
+
+            let eventId = "event_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            let payload = "{\"from\":\(jsonString(previousTaskStatus)),\"to\":\(jsonString(nextTaskStatus)),\"reason\":\"codex_thread_status\",\"codex_thread_id\":\(jsonString(codexThreadId))}"
+            try run(
+                database,
+                """
+                INSERT INTO events(
+                    event_id, task_id, session_id, event_type, source,
+                    payload_json, occurred_at
+                ) VALUES (?, ?, ?, 'task.status.reconciled', 'task_board.reconcile', ?, ?);
+                """,
+                .text(eventId), .text(taskId), .text(sessionId), .text(payload), .text(timestamp)
+            )
+        }
+
+        try exec(database, "COMMIT;")
+        committed = true
+    }
+
+    private static func taskStatusToApply(
+        derivedTaskStatus: String,
+        previousTaskStatus: String
+    ) -> String? {
+        if derivedTaskStatus == "inbox" {
+            // An unloaded/idle thread only proves that the task needs analysis
+            // when it still has the legacy planning placeholder.
+            return previousTaskStatus == "planning" ? "inbox" : nil
+        }
+        return derivedTaskStatus
     }
 
     static func upsertImportedThread(

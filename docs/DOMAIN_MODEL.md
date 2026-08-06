@@ -49,6 +49,9 @@ cancelled
 archived
 ```
 
+`inbox` 在历史 Codex 会话导入场景中表示“待分析”，不是“已经进入规划阶段”。
+Codex 的 `notloaded`、`idle` 等会话状态只描述会话运行时投影，不能单独作为 Task 生命周期状态。
+
 ## 3. AgentConversation
 
 AgentConversation 表示管家 Agent 的长期对话。

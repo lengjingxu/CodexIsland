@@ -187,7 +187,8 @@ public final class CodexAppServerClient: ObservableObject, AgentChatTransport {
 
             TaskStoreReader.shared.refresh()
             CodexIslandFileLog.write(
-                "task board ready imported=\(report.importedTasks) skipped=\(report.skippedSessions) db=\(report.databasePath)"
+                "task board ready imported=\(report.importedTasks) reclassified=\(report.reclassifiedTasks) " +
+                    "skipped=\(report.skippedSessions) db=\(report.databasePath)"
             )
         } catch {
             CodexIslandFileLog.write("task board bootstrap failed: \(error.localizedDescription)")
