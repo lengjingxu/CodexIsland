@@ -167,6 +167,7 @@ public struct TaskBoardView: View {
     @State private var searchText = ""
     @State private var projectFilter = "all"
     @State private var statusFilter = "all"
+    @State private var showHistory = false
     @State private var selectedTaskID: String?
     @State private var isRequestingAnalysis = false
     @State private var analysisRequestMessage: String?
@@ -200,9 +201,14 @@ public struct TaskBoardView: View {
                     .disabled(isRequestingAnalysis)
                     .help("把待分析任务交给固定管家 Agent；不会向任务内 Codex 会话发送消息")
                 }
-                Text("\(filteredTasks.count) 项")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(filteredTasks.count) 项")
+                        .font(.caption.weight(.medium))
+                    Text("\(projectGroups.count) 个项目")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 22)
             .padding(.top, 20)
@@ -212,19 +218,22 @@ public struct TaskBoardView: View {
                 TextField("搜索任务、目标或结果", text: $searchText)
                     .textFieldStyle(.roundedBorder)
                 Picker("项目", selection: $projectFilter) {
-                    Text("所有项目").tag("all")
-                    ForEach(taskStore.projects) { project in
+                    Text(showHistory ? "所有项目" : "活跃项目").tag("all")
+                    ForEach(projectOptions) { project in
                         Text(project.name).tag(project.id)
                     }
                 }
                 .frame(width: 150)
                 Picker("状态", selection: $statusFilter) {
                     Text("所有状态").tag("all")
-                    ForEach(Self.statuses, id: \.self) { status in
-                        Text(WorkbenchFormatters.status(status)).tag(status)
+                    ForEach(TaskBoardStatusGroup.allCases) { group in
+                        Text(group.title).tag(group.rawValue)
                     }
                 }
                 .frame(width: 145)
+                Toggle("显示历史", isOn: $showHistory)
+                    .toggleStyle(.checkbox)
+                    .help("显示长期未活动的已完成、已取消和已归档任务")
             }
             .padding(.horizontal, 22)
             .padding(.bottom, 12)
@@ -254,7 +263,7 @@ public struct TaskBoardView: View {
                         ForEach(projectGroups) { group in
                             ProjectKanbanSection(
                                 group: group,
-                                statuses: visibleStatuses,
+                                statusGroups: visibleStatusGroups,
                                 onSelect: { task in
                                     selectedTaskID = task.id
                                 }
@@ -271,17 +280,18 @@ public struct TaskBoardView: View {
             TaskDetailView(task: task, taskStore: taskStore)
                 .frame(minWidth: 760, minHeight: 620)
         }
+        .onChange(of: showHistory) { _, _ in
+            if projectFilter != "all" && !projectOptions.contains(where: { $0.id == projectFilter }) {
+                projectFilter = "all"
+            }
+        }
     }
 
-    private static let statuses = [
-        "inbox", "planning", "running", "waiting_user", "blocked",
-        "verifying", "completed", "partial", "failed", "cancelled"
-    ]
-
     private var filteredTasks: [StoredTask] {
-        taskStore.tasks.filter { task in
+        activityScopedTasks.filter { task in
             let matchesProject = projectFilter == "all" || task.projectId == projectFilter
-            let matchesStatus = statusFilter == "all" || task.status == statusFilter
+            let matchesStatus = statusFilter == "all" ||
+                TaskBoardStatusGroup(rawValue: statusFilter)?.contains(task.status) == true
             let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             let matchesSearch = query.isEmpty || [
                 task.title, task.goal, task.projectName, task.result ?? "", task.nextAction ?? ""
@@ -290,8 +300,31 @@ public struct TaskBoardView: View {
         }
     }
 
-    private var visibleStatuses: [String] {
-        statusFilter == "all" ? Self.statuses : [statusFilter]
+    private var activityScopedTasks: [StoredTask] {
+        guard !showHistory else { return taskStore.tasks }
+        return taskStore.tasks.filter { task in
+            TaskBoardActivityPolicy.isVisibleByDefault(
+                task: task,
+                sessions: taskStore.sessions,
+                now: Date()
+            )
+        }
+    }
+
+    private var visibleStatusGroups: [TaskBoardStatusGroup] {
+        guard let selectedGroup = TaskBoardStatusGroup(rawValue: statusFilter) else {
+            return TaskBoardStatusGroup.allCases
+        }
+        return [selectedGroup]
+    }
+
+    private var projectOptions: [StoredProject] {
+        let visibleProjectIDs = Set(activityScopedTasks.map(\.projectId))
+        return taskStore.projects
+            .filter { visibleProjectIDs.contains($0.id) }
+            .sorted {
+                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
     }
 
     private var projectGroups: [TaskProjectGroup] {
@@ -338,7 +371,7 @@ private struct TaskProjectGroup: Identifiable {
 
 private struct ProjectKanbanSection: View {
     let group: TaskProjectGroup
-    let statuses: [String]
+    let statusGroups: [TaskBoardStatusGroup]
     let onSelect: (StoredTask) -> Void
 
     private var runningCount: Int {
@@ -365,10 +398,10 @@ private struct ProjectKanbanSection: View {
 
             ScrollView(.horizontal, showsIndicators: true) {
                 HStack(alignment: .top, spacing: 12) {
-                    ForEach(statuses, id: \.self) { status in
+                    ForEach(statusGroups) { statusGroup in
                         KanbanStatusColumn(
-                            status: status,
-                            tasks: group.tasks.filter { $0.status.lowercased() == status },
+                            statusGroup: statusGroup,
+                            tasks: group.tasks.filter { statusGroup.contains($0.status) },
                             onSelect: onSelect
                         )
                     }
@@ -380,7 +413,7 @@ private struct ProjectKanbanSection: View {
 }
 
 private struct KanbanStatusColumn: View {
-    let status: String
+    let statusGroup: TaskBoardStatusGroup
     let tasks: [StoredTask]
     let onSelect: (StoredTask) -> Void
 
@@ -388,9 +421,9 @@ private struct KanbanStatusColumn: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 Circle()
-                    .fill(WorkbenchFormatters.statusColor(status))
+                    .fill(WorkbenchFormatters.statusColor(statusGroup.representativeStatus))
                     .frame(width: 8, height: 8)
-                Text(WorkbenchFormatters.status(status))
+                Text(statusGroup.title)
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("\(tasks.count)")
@@ -436,9 +469,7 @@ private struct KanbanTaskCard: View {
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                 Spacer(minLength: 0)
-                Image(systemName: "arrow.up.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.blue)
+                WorkbenchStatusBadge(status: task.status)
             }
 
             Text(task.goal)
@@ -944,6 +975,7 @@ public enum WorkbenchFormatters {
         case "partial": return "部分完成"
         case "failed": return "失败"
         case "cancelled": return "已取消"
+        case "archived": return "已归档"
         default: return value.isEmpty ? "未知" : value
         }
     }
@@ -955,7 +987,7 @@ public enum WorkbenchFormatters {
         case "blocked", "failed": return .red
         case "verifying", "waiting_user": return .orange
         case "partial": return .yellow
-        case "cancelled": return .secondary
+        case "cancelled", "archived": return .secondary
         default: return .secondary
         }
     }
