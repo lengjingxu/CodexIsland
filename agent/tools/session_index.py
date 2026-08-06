@@ -75,13 +75,17 @@ def main() -> int:
                     """,
                     (args.task_id, args.session_id),
                 )
-                append_event_record(
+                event_id = append_event_record(
                     connection,
                     task_id=args.task_id,
                     session_id=args.session_id,
                     event_type="session.indexed",
                     source="session_index",
                     payload={"role": args.role, "status": args.status},
+                )
+                connection.execute(
+                    "UPDATE task_sessions SET last_event_id = ?, runtime_status = ?, observed_at = ? WHERE session_id = ?",
+                    (event_id, args.status, timestamp, args.session_id),
                 )
             connection.commit()
     except Exception as error:

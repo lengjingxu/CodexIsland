@@ -63,14 +63,19 @@ public final class CodexSessionReader {
         let turns = thread["turns"] as? [[String: Any]] ?? []
         var messages: [AgentMessage] = []
 
-        for turn in turns {
+        for (turnIndex, turn) in turns.enumerated() {
             let items = turn["items"] as? [[String: Any]] ?? []
-            for item in items {
+            let turnKey = string(turn, keys: ["id", "turnId", "turn_id"]) ?? "turn-\(turnIndex)"
+            for (itemIndex, item) in items.enumerated() {
                 let type = string(item, keys: ["type"])
                 let text = string(item, keys: ["text", "message", "content"]) ?? ""
                 guard !text.isEmpty else { continue }
                 let role: AgentMessage.Role = type == "userMessage" ? .user : .assistant
-                messages.append(AgentMessage(role: role, text: text))
+                let itemKey = string(item, keys: ["id", "itemId", "item_id"]) ?? "item-\(itemIndex)"
+                let typeText = type ?? ""
+                let stableSeed = "\(turnKey):\(itemKey):\(typeText):\(text)"
+                let stableID = "codex_\(stableToken(stableSeed))"
+                messages.append(AgentMessage(id: stableID, role: role, text: text))
             }
         }
         return messages
@@ -89,5 +94,13 @@ public final class CodexSessionReader {
             if let number = value[key] as? NSNumber { return number.doubleValue }
         }
         return nil
+    }
+
+    private static func stableToken(_ value: String) -> String {
+        var hash: UInt64 = 5381
+        for byte in value.utf8 {
+            hash = ((hash << 5) &+ hash) &+ UInt64(byte)
+        }
+        return String(hash, radix: 16)
     }
 }

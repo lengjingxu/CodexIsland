@@ -27,4 +27,6 @@ inbox(待分析) -> planning -> running -> verifying -> completed
 - Codex `notloaded` / `idle` 只表示当前会话没有加载或没有可用运行信号，不能直接推断 Task 处于 `planning`。
 - 历史会话导入后先进入 `inbox`，由管家 Agent 分析需求、验收条件和最近结果后再进入 `planning`。
 - Task 状态更新必须带来源和时间。
+- 状态更新使用 `revision` 做乐观并发控制，并写入 `status_source` 和 `status_reason`。
+- `completed` 需要验收条件和 Evidence；不能用会话结束、HTTP 200 或单个本地命令成功替代验收。
 - 删除任务只允许归档，不删除历史事件。

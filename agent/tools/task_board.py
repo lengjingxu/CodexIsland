@@ -55,6 +55,7 @@ def open_db(path: Path, read_only: bool = False) -> sqlite3.Connection:
         connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA busy_timeout = 5000")
     return connection
 
 
@@ -77,6 +78,10 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             title TEXT NOT NULL,
             goal TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'inbox',
+            revision INTEGER NOT NULL DEFAULT 0,
+            status_source TEXT NOT NULL DEFAULT 'agent',
+            status_reason TEXT,
+            last_analyzed_at TEXT,
             priority TEXT NOT NULL DEFAULT 'normal',
             acceptance_criteria TEXT NOT NULL DEFAULT '[]',
             result TEXT,
@@ -92,6 +97,9 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             project_id TEXT,
             role TEXT NOT NULL DEFAULT 'manager',
             status TEXT NOT NULL DEFAULT 'active',
+            last_seen_event_id TEXT,
+            last_synced_task_revision INTEGER NOT NULL DEFAULT 0,
+            analysis_cursor TEXT,
             last_message_at TEXT,
             last_event_at TEXT,
             FOREIGN KEY(project_id) REFERENCES projects(project_id)
@@ -103,6 +111,12 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             task_id TEXT,
             role TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'active',
+            runtime_status TEXT,
+            observed_at TEXT,
+            last_event_id TEXT,
+            attempt INTEGER NOT NULL DEFAULT 1,
+            parent_session_id TEXT,
+            end_reason TEXT,
             title TEXT,
             workspace TEXT,
             deep_link TEXT,
@@ -154,6 +168,34 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             FOREIGN KEY(task_id) REFERENCES tasks(task_id),
             FOREIGN KEY(session_id) REFERENCES task_sessions(session_id)
         );
+        CREATE TABLE IF NOT EXISTS analysis_runs (
+            run_id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            task_ids_json TEXT NOT NULL DEFAULT '[]',
+            event_cursor TEXT,
+            manager_turn_id TEXT,
+            status TEXT NOT NULL DEFAULT 'queued',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_retry_at TEXT,
+            error TEXT,
+            created_at TEXT NOT NULL,
+            sent_at TEXT,
+            acknowledged_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS agent_sync_outbox (
+            event_id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            analysis_run_id TEXT,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'queued',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_retry_at TEXT,
+            sent_at TEXT,
+            acknowledged_at TEXT,
+            last_error TEXT,
+            FOREIGN KEY(analysis_run_id) REFERENCES analysis_runs(run_id)
+        );
         CREATE VIRTUAL TABLE IF NOT EXISTS tasks_fts USING fts5(
             task_id UNINDEXED,
             project_id UNINDEXED,
@@ -161,6 +203,33 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         );
         """
     )
+    migrations = {
+        "tasks": {
+            "revision": "INTEGER NOT NULL DEFAULT 0",
+            "status_source": "TEXT NOT NULL DEFAULT 'agent'",
+            "status_reason": "TEXT",
+            "last_analyzed_at": "TEXT",
+        },
+        "agent_conversations": {
+            "last_seen_event_id": "TEXT",
+            "last_synced_task_revision": "INTEGER NOT NULL DEFAULT 0",
+            "analysis_cursor": "TEXT",
+        },
+        "task_sessions": {
+            "runtime_status": "TEXT",
+            "observed_at": "TEXT",
+            "last_event_id": "TEXT",
+            "attempt": "INTEGER NOT NULL DEFAULT 1",
+            "parent_session_id": "TEXT",
+            "end_reason": "TEXT",
+        },
+    }
+    for table, columns in migrations.items():
+        existing = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        for column, definition in columns.items():
+            if column not in existing:
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    connection.execute("PRAGMA user_version = 2")
     connection.commit()
 
 
@@ -256,8 +325,9 @@ def cmd_create(args: argparse.Namespace) -> dict[str, Any]:
             """
             INSERT INTO tasks(
                 task_id, project_id, title, goal, status, priority,
-                acceptance_criteria, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                revision, status_source, status_reason, acceptance_criteria,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
             """,
             (
                 task_id,
@@ -266,6 +336,8 @@ def cmd_create(args: argparse.Namespace) -> dict[str, Any]:
                 args.goal,
                 args.status,
                 args.priority,
+                "agent",
+                "创建后等待管家分析" if args.status == "inbox" else "由管家创建",
                 json.dumps(acceptance, ensure_ascii=False),
                 timestamp,
                 timestamp,
@@ -296,23 +368,52 @@ def cmd_update(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("update requires at least one field")
     if "status" in updates and updates["status"] not in STATUSES:
         raise ValueError(f"invalid status: {updates['status']}")
-    updates["updated_at"] = now()
-    if updates.get("status") == "completed":
-        updates["completed_at"] = now()
-    assignments = ", ".join(f"{key} = ?" for key in updates)
     with open_db(args.db) as connection:
         ensure_schema(connection)
-        values = list(updates.values()) + [args.task_id]
-        cursor = connection.execute(f"UPDATE tasks SET {assignments} WHERE task_id = ?", values)
-        if cursor.rowcount != 1:
+        current = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (args.task_id,)).fetchone()
+        if current is None:
             raise ValueError(f"task not found: {args.task_id}")
+        if args.expected_revision is not None and current["revision"] != args.expected_revision:
+            raise ValueError(
+                f"task revision conflict: expected {args.expected_revision}, current {current['revision']}"
+            )
+
+        if updates.get("status") == "completed":
+            acceptance = json.loads(updates.get("acceptance_criteria", current["acceptance_criteria"]) or "[]")
+            evidence_count = connection.execute(
+                "SELECT COUNT(*) FROM evidence WHERE task_id = ?", (args.task_id,)
+            ).fetchone()[0]
+            if not acceptance or evidence_count < 1:
+                raise ValueError("completed requires acceptance criteria and at least one Evidence record")
+
+        timestamp = now()
+        updates["revision"] = current["revision"] + 1
+        updates["updated_at"] = timestamp
+        if "status" in updates:
+            updates["status_source"] = args.status_source
+            updates["status_reason"] = args.status_reason or f"管家根据证据更新为 {updates['status']}"
+            updates["last_analyzed_at"] = timestamp
+        if updates.get("status") == "completed":
+            updates["completed_at"] = timestamp
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        values = list(updates.values()) + [args.task_id, current["revision"]]
+        cursor = connection.execute(
+            f"UPDATE tasks SET {assignments} WHERE task_id = ? AND revision = ?",
+            values,
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("task changed while updating; reload before retrying")
         sync_task_fts(connection, args.task_id)
         append_event_record(
             connection,
             task_id=args.task_id,
             event_type="task.updated",
             source="task_board.update",
-            payload=updates,
+            payload={
+                "changes": updates,
+                "previous_revision": current["revision"],
+                "revision": current["revision"] + 1,
+            },
         )
         connection.commit()
         row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (args.task_id,)).fetchone()
@@ -382,14 +483,17 @@ def cmd_attach_session(args: argparse.Namespace) -> dict[str, Any]:
             """
             INSERT INTO task_sessions(
                 session_id, codex_thread_id, project_id, task_id, role, status,
-                title, workspace, deep_link, summary, started_at, last_event_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                runtime_status, observed_at, title, workspace, deep_link,
+                summary, started_at, last_event_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(session_id) DO UPDATE SET
                 codex_thread_id = excluded.codex_thread_id,
                 project_id = excluded.project_id,
                 task_id = excluded.task_id,
                 role = excluded.role,
                 status = excluded.status,
+                runtime_status = excluded.runtime_status,
+                observed_at = excluded.observed_at,
                 title = excluded.title,
                 workspace = excluded.workspace,
                 deep_link = excluded.deep_link,
@@ -403,6 +507,8 @@ def cmd_attach_session(args: argparse.Namespace) -> dict[str, Any]:
                 args.task_id,
                 args.role,
                 args.status,
+                args.status,
+                timestamp,
                 args.title,
                 args.workspace,
                 args.deep_link or f"codex://threads/{args.codex_thread_id}",
@@ -421,7 +527,7 @@ def cmd_attach_session(args: argparse.Namespace) -> dict[str, Any]:
             """,
             (args.task_id, args.session_id, args.relation, int(args.primary)),
         )
-        append_event_record(
+        event_id = append_event_record(
             connection,
             task_id=args.task_id,
             session_id=args.session_id,
@@ -429,11 +535,161 @@ def cmd_attach_session(args: argparse.Namespace) -> dict[str, Any]:
             source="task_board.attach-session",
             payload={"role": args.role, "relation": args.relation},
         )
+        connection.execute(
+            "UPDATE task_sessions SET last_event_id = ? WHERE session_id = ?",
+            (event_id, args.session_id),
+        )
         connection.commit()
         row = connection.execute(
             "SELECT * FROM task_sessions WHERE session_id = ?", (args.session_id,)
         ).fetchone()
     return {"status": "attached", "session": row_json(row)}
+
+
+def cmd_session_transition(args: argparse.Namespace) -> dict[str, Any]:
+    """Record a TaskSession lifecycle transition without sending Codex input."""
+    timestamp = now()
+    with open_db(args.db) as connection:
+        ensure_schema(connection)
+        current = connection.execute(
+            "SELECT * FROM task_sessions WHERE session_id = ?", (args.session_id,)
+        ).fetchone()
+        if current is None:
+            raise ValueError(f"session not found: {args.session_id}")
+
+        action = args.action
+        if action == "restart":
+            if not args.new_session_id or not args.new_codex_thread_id:
+                raise ValueError("restart requires --new-session-id and --new-codex-thread-id")
+            old_status = args.status or "cancelled"
+            old_event_id = append_event_record(
+                connection,
+                task_id=current["task_id"],
+                session_id=args.session_id,
+                event_type="session.ended",
+                source="task_board.session-transition",
+                payload={"reason": args.end_reason or "restarted", "to": old_status},
+            )
+            connection.execute(
+                """
+                UPDATE task_sessions
+                SET status = ?, runtime_status = ?, observed_at = ?,
+                    ended_at = ?, end_reason = ?, last_event_id = ?
+                WHERE session_id = ?
+                """,
+                (
+                    old_status,
+                    old_status,
+                    timestamp,
+                    timestamp,
+                    args.end_reason or "restarted",
+                    old_event_id,
+                    args.session_id,
+                ),
+            )
+            new_attempt = current["attempt"] + 1
+            connection.execute(
+                """
+                INSERT INTO task_sessions(
+                    session_id, codex_thread_id, project_id, task_id, role, status,
+                    runtime_status, observed_at, attempt, parent_session_id,
+                    title, workspace, deep_link, summary, started_at, last_event_at
+                ) VALUES (?, ?, ?, ?, ?, 'active', 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    args.new_session_id,
+                    args.new_codex_thread_id,
+                    current["project_id"],
+                    current["task_id"],
+                    args.role or current["role"],
+                    timestamp,
+                    new_attempt,
+                    args.session_id,
+                    args.title or current["title"],
+                    args.workspace or current["workspace"],
+                    args.deep_link or f"codex://threads/{args.new_codex_thread_id}",
+                    args.summary or current["summary"],
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            if current["task_id"]:
+                connection.execute(
+                    """
+                    INSERT INTO task_session_links(task_id, session_id, relation, is_primary)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(task_id, session_id) DO UPDATE SET
+                        relation = excluded.relation, is_primary = excluded.is_primary
+                    """,
+                    (current["task_id"], args.new_session_id, args.relation, int(args.primary)),
+                )
+            new_event_id = append_event_record(
+                connection,
+                task_id=current["task_id"],
+                session_id=args.new_session_id,
+                event_type="session.restarted",
+                source="task_board.session-transition",
+                payload={
+                    "parent_session_id": args.session_id,
+                    "attempt": new_attempt,
+                    "codex_thread_id": args.new_codex_thread_id,
+                },
+            )
+            connection.execute(
+                "UPDATE task_sessions SET last_event_id = ? WHERE session_id = ?",
+                (new_event_id, args.new_session_id),
+            )
+            connection.commit()
+            row = connection.execute(
+                "SELECT * FROM task_sessions WHERE session_id = ?", (args.new_session_id,)
+            ).fetchone()
+            return {"status": "restarted", "previous_session_id": args.session_id, "session": row_json(row)}
+
+        target_status = {
+            "start": "active",
+            "resume": "active",
+            "end": args.status or "completed",
+        }[action]
+        if action == "end" and target_status not in {"completed", "failed", "cancelled", "error"}:
+            raise ValueError("end status must be completed, failed, cancelled, or error")
+        event_type = {
+            "start": "session.started",
+            "resume": "session.resumed",
+            "end": "session.ended",
+        }[action]
+        event_id = append_event_record(
+            connection,
+            task_id=current["task_id"],
+            session_id=args.session_id,
+            event_type=event_type,
+            source="task_board.session-transition",
+            payload={"from": current["status"], "to": target_status, "reason": args.end_reason},
+        )
+        ended_at = timestamp if action == "end" else None
+        connection.execute(
+            """
+            UPDATE task_sessions
+            SET status = ?, runtime_status = ?, observed_at = ?,
+                ended_at = COALESCE(?, ended_at), end_reason = ?, last_event_id = ?,
+                last_event_at = ?
+            WHERE session_id = ?
+            """,
+            (
+                target_status,
+                target_status,
+                timestamp,
+                ended_at,
+                args.end_reason,
+                event_id,
+                timestamp,
+                args.session_id,
+            ),
+        )
+        connection.commit()
+        row = connection.execute(
+            "SELECT * FROM task_sessions WHERE session_id = ?", (args.session_id,)
+        ).fetchone()
+    return {"status": action, "session": row_json(row)}
 
 
 def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
@@ -458,6 +714,15 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
                 timestamp,
                 args.source,
             ),
+        )
+        connection.execute(
+            """
+            UPDATE tasks
+            SET revision = revision + 1, updated_at = ?,
+                status_reason = COALESCE(status_reason, '新增验收证据，等待管家复核')
+            WHERE task_id = ?
+            """,
+            (timestamp, args.task_id),
         )
         sync_task_fts(connection, args.task_id)
         append_event_record(
@@ -497,6 +762,11 @@ def cmd_append_event(args: argparse.Namespace) -> dict[str, Any]:
                 args.occurred_at or now(),
             ),
         )
+        if args.session_id:
+            connection.execute(
+                "UPDATE task_sessions SET last_event_id = ?, last_event_at = ? WHERE session_id = ?",
+                (event_id, args.occurred_at or now(), args.session_id),
+            )
         connection.commit()
     return {"status": "created", "event_id": event_id}
 
@@ -515,6 +785,45 @@ def cmd_search(args: argparse.Namespace) -> dict[str, Any]:
             (args.query, args.limit),
         ).fetchall()
     return {"status": "ok", "query": args.query, "tasks": [row_json(row) for row in rows]}
+
+
+def cmd_sync_status(args: argparse.Namespace) -> dict[str, Any]:
+    with open_db(args.db, read_only=True) as connection:
+        conversation = connection.execute(
+            """
+            SELECT conversation_id, codex_thread_id, status, last_seen_event_id,
+                   last_synced_task_revision, analysis_cursor, last_event_at
+            FROM agent_conversations
+            WHERE codex_thread_id = ?
+            """,
+            (args.manager_session_id,),
+        ).fetchone()
+        runs = connection.execute(
+            """
+            SELECT run_id, trigger, task_ids_json, event_cursor, manager_turn_id,
+                   status, attempts, error, created_at, sent_at, acknowledged_at
+            FROM analysis_runs
+            WHERE conversation_id = ?
+            ORDER BY created_at DESC LIMIT ?
+            """,
+            (f"manager:{args.manager_session_id}", args.limit),
+        ).fetchall()
+        outbox = connection.execute(
+            """
+            SELECT status, COUNT(*) AS count
+            FROM agent_sync_outbox
+            WHERE conversation_id = ?
+            GROUP BY status
+            ORDER BY status
+            """,
+            (f"manager:{args.manager_session_id}",),
+        ).fetchall()
+    return {
+        "status": "ok",
+        "conversation": row_json(conversation),
+        "analysis_runs": [row_json(row) for row in runs],
+        "outbox_counts": [row_json(row) for row in outbox],
+    }
 
 
 def add_db_argument(parser: argparse.ArgumentParser) -> None:
@@ -545,6 +854,9 @@ def build_parser() -> argparse.ArgumentParser:
     add_db_argument(update)
     update.add_argument("task_id")
     update.add_argument("--status", choices=sorted(STATUSES))
+    update.add_argument("--status-source", default="agent", choices=["agent", "manager", "runtime", "import", "system"])
+    update.add_argument("--status-reason")
+    update.add_argument("--expected-revision", type=int)
     update.add_argument("--priority")
     update.add_argument("--result")
     update.add_argument("--next-action")
@@ -582,6 +894,23 @@ def build_parser() -> argparse.ArgumentParser:
     attach.add_argument("--primary", action="store_true")
     attach.set_defaults(handler=cmd_attach_session)
 
+    transition = sub.add_parser("session-transition")
+    add_db_argument(transition)
+    transition.add_argument("--session-id", required=True)
+    transition.add_argument("--action", required=True, choices=["start", "resume", "restart", "end"])
+    transition.add_argument("--status", choices=["completed", "failed", "cancelled", "error"])
+    transition.add_argument("--end-reason")
+    transition.add_argument("--new-session-id")
+    transition.add_argument("--new-codex-thread-id")
+    transition.add_argument("--role")
+    transition.add_argument("--title")
+    transition.add_argument("--workspace")
+    transition.add_argument("--deep-link")
+    transition.add_argument("--summary")
+    transition.add_argument("--relation", default="execution")
+    transition.add_argument("--primary", action="store_true")
+    transition.set_defaults(handler=cmd_session_transition)
+
     evidence = sub.add_parser("add-evidence")
     add_db_argument(evidence)
     evidence.add_argument("--task-id", required=True)
@@ -610,6 +939,12 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=50)
     search.set_defaults(handler=cmd_search)
+
+    sync_status = sub.add_parser("sync-status")
+    add_db_argument(sync_status)
+    sync_status.add_argument("--manager-session-id", required=True)
+    sync_status.add_argument("--limit", type=int, default=20)
+    sync_status.set_defaults(handler=cmd_sync_status)
 
     return parser
 

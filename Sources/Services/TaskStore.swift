@@ -30,6 +30,46 @@ public struct StoredTask: Identifiable, Equatable, Sendable {
     public let nextAction: String?
     public let updatedAt: Date
     public let sessionCount: Int
+    public let revision: Int
+    public let statusSource: String
+    public let statusReason: String?
+    public let lastAnalyzedAt: Date?
+
+    public init(
+        id: String,
+        projectId: String,
+        projectName: String,
+        title: String,
+        goal: String,
+        status: String,
+        priority: String,
+        acceptanceCriteria: [String],
+        result: String?,
+        nextAction: String?,
+        updatedAt: Date,
+        sessionCount: Int,
+        revision: Int = 0,
+        statusSource: String = "unknown",
+        statusReason: String? = nil,
+        lastAnalyzedAt: Date? = nil
+    ) {
+        self.id = id
+        self.projectId = projectId
+        self.projectName = projectName
+        self.title = title
+        self.goal = goal
+        self.status = status
+        self.priority = priority
+        self.acceptanceCriteria = acceptanceCriteria
+        self.result = result
+        self.nextAction = nextAction
+        self.updatedAt = updatedAt
+        self.sessionCount = sessionCount
+        self.revision = revision
+        self.statusSource = statusSource
+        self.statusReason = statusReason
+        self.lastAnalyzedAt = lastAnalyzedAt
+    }
 }
 
 public struct StoredTaskSession: Identifiable, Equatable, Sendable {
@@ -46,6 +86,54 @@ public struct StoredTaskSession: Identifiable, Equatable, Sendable {
     public let lastEventAt: Date?
     public let relation: String?
     public let isPrimary: Bool
+    public let runtimeStatus: String?
+    public let observedAt: Date?
+    public let lastEventId: String?
+    public let attempt: Int
+    public let parentSessionId: String?
+    public let endReason: String?
+
+    public init(
+        id: String,
+        codexThreadId: String,
+        projectId: String,
+        taskId: String?,
+        role: String,
+        status: String,
+        title: String,
+        workspace: String,
+        deepLink: String,
+        summary: String?,
+        lastEventAt: Date?,
+        relation: String?,
+        isPrimary: Bool,
+        runtimeStatus: String? = nil,
+        observedAt: Date? = nil,
+        lastEventId: String? = nil,
+        attempt: Int = 1,
+        parentSessionId: String? = nil,
+        endReason: String? = nil
+    ) {
+        self.id = id
+        self.codexThreadId = codexThreadId
+        self.projectId = projectId
+        self.taskId = taskId
+        self.role = role
+        self.status = status
+        self.title = title
+        self.workspace = workspace
+        self.deepLink = deepLink
+        self.summary = summary
+        self.lastEventAt = lastEventAt
+        self.relation = relation
+        self.isPrimary = isPrimary
+        self.runtimeStatus = runtimeStatus
+        self.observedAt = observedAt
+        self.lastEventId = lastEventId
+        self.attempt = attempt
+        self.parentSessionId = parentSessionId
+        self.endReason = endReason
+    }
 }
 
 public struct StoredEvidence: Identifiable, Equatable, Sendable {
@@ -163,9 +251,10 @@ public final class TaskStoreReader: ObservableObject {
     }
 
     private nonisolated static func readSnapshot(databaseURL: URL) throws -> TaskStoreSnapshot {
-        if !FileManager.default.fileExists(atPath: databaseURL.path) {
-            try TaskBoardBootstrapper.ensureDatabase(at: databaseURL)
-        }
+        // Migrate before opening the read-only projection. This also handles
+        // databases created by an older CodexIsland build when App Server is
+        // unavailable at startup.
+        try TaskBoardBootstrapper.ensureDatabase(at: databaseURL)
 
         var database: OpaquePointer?
         let openResult = sqlite3_open_v2(databaseURL.path, &database, SQLITE_OPEN_READONLY, nil)
@@ -207,7 +296,8 @@ public final class TaskStoreReader: ObservableObject {
             sql: """
             SELECT t.task_id, t.project_id, COALESCE(p.name, t.project_id), t.title,
                    t.goal, t.status, t.priority, t.acceptance_criteria, t.result,
-                   t.next_action, t.updated_at,
+                   t.next_action, t.updated_at, t.revision, t.status_source,
+                   t.status_reason, t.last_analyzed_at,
                    (SELECT COUNT(*) FROM task_session_links l WHERE l.task_id = t.task_id)
             FROM tasks t LEFT JOIN projects p ON p.project_id = t.project_id
             ORDER BY t.updated_at DESC
@@ -225,7 +315,11 @@ public final class TaskStoreReader: ObservableObject {
                 result: optionalText(statement, 8),
                 nextAction: optionalText(statement, 9),
                 updatedAt: parseDate(text(statement, 10)) ?? Date.distantPast,
-                sessionCount: Int(sqlite3_column_int(statement, 11))
+                sessionCount: Int(sqlite3_column_int(statement, 15)),
+                revision: Int(sqlite3_column_int(statement, 11)),
+                statusSource: text(statement, 12),
+                statusReason: optionalText(statement, 13),
+                lastAnalyzedAt: parseDate(optionalText(statement, 14))
             )
         }
     }
@@ -238,7 +332,8 @@ public final class TaskStoreReader: ObservableObject {
                    COALESCE(s.task_id, l.task_id),
                    s.role, s.status, COALESCE(s.title, ''), COALESCE(s.workspace, ''),
                    COALESCE(s.deep_link, ''), s.summary, s.last_event_at,
-                   l.relation, l.is_primary
+                   l.relation, l.is_primary, s.runtime_status, s.observed_at,
+                   s.last_event_id, s.attempt, s.parent_session_id, s.end_reason
             FROM task_sessions s
             LEFT JOIN task_session_links l ON l.session_id = s.session_id
             ORDER BY s.last_event_at DESC
@@ -257,7 +352,13 @@ public final class TaskStoreReader: ObservableObject {
                 summary: optionalText(statement, 9),
                 lastEventAt: parseDate(optionalText(statement, 10)),
                 relation: optionalText(statement, 11),
-                isPrimary: sqlite3_column_int(statement, 12) != 0
+                isPrimary: sqlite3_column_int(statement, 12) != 0,
+                runtimeStatus: optionalText(statement, 13),
+                observedAt: parseDate(optionalText(statement, 14)),
+                lastEventId: optionalText(statement, 15),
+                attempt: Int(sqlite3_column_int(statement, 16)),
+                parentSessionId: optionalText(statement, 17),
+                endReason: optionalText(statement, 18)
             )
         }
     }
