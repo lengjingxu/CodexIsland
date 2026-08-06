@@ -877,7 +877,7 @@ public enum WorkbenchFormatters {
 
     public static func status(_ value: String) -> String {
         switch value.lowercased() {
-        case "inbox": return "待整理"
+        case "inbox": return "待分析"
         case "planning": return "规划中"
         case "running", "active", "executing": return "进行中"
         case "waiting_user": return "等待确认"
