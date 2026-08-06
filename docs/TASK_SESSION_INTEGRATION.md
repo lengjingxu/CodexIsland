@@ -60,6 +60,8 @@ codex://threads/<codexThreadId>
 
 任务状态由 Agent 根据多个会话和证据聚合：
 
+- `thread/list` 的会话状态只作为 TaskSession 的运行时投影，不直接等同于 Task 状态。
+- `notloaded` / `idle` 会话只能让历史导入任务保持 `inbox`（待分析）；它们不是规划中的证明。
 - 有会话运行时，任务可以是 `running`。
 - 所有会话结束但缺少部署证据时，任务可以是 `verifying`。
 - 一个实现会话失败不必然代表任务整体 `failed`，需要 Agent 评估是否有后续尝试。
