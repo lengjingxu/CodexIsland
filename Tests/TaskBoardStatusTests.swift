@@ -20,6 +20,60 @@ struct TaskBoardStatusTests {
         #expect(TaskBoardStatusResolver.taskStatus(for: "completed") == "verifying")
     }
 
+    @Test("the board groups detailed statuses into four user-facing columns")
+    func boardStatusGroupsCollapseDetailedStatuses() {
+        #expect(TaskBoardStatusGroup.allCases.count == 4)
+        #expect(TaskBoardStatusGroup.group(for: "inbox") == .todo)
+        #expect(TaskBoardStatusGroup.group(for: "planning") == .todo)
+        #expect(TaskBoardStatusGroup.group(for: "running") == .active)
+        #expect(TaskBoardStatusGroup.group(for: "waiting_user") == .attention)
+        #expect(TaskBoardStatusGroup.group(for: "verifying") == .attention)
+        #expect(TaskBoardStatusGroup.group(for: "failed") == .attention)
+        #expect(TaskBoardStatusGroup.group(for: "completed") == .completed)
+        #expect(TaskBoardStatusGroup.group(for: "archived") == .completed)
+    }
+
+    @Test("the default board hides stale backlog but keeps active work visible")
+    func defaultBoardActivityPolicy() {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let old = now.addingTimeInterval(-TaskBoardActivityPolicy.recentActivityInterval - 1)
+        let recent = now.addingTimeInterval(-60)
+        let staleInbox = makeTask(id: "stale", projectId: "history", status: "inbox", updatedAt: old)
+        let activeTask = makeTask(id: "active", projectId: "current", status: "running", updatedAt: old)
+        let recentCompleted = makeTask(id: "recent", projectId: "recent", status: "completed", updatedAt: recent)
+        let archivedTask = makeTask(id: "archived", projectId: "archive", status: "archived", updatedAt: recent)
+
+        #expect(!TaskBoardActivityPolicy.isVisibleByDefault(task: staleInbox, sessions: [], now: now))
+        #expect(TaskBoardActivityPolicy.isVisibleByDefault(task: activeTask, sessions: [], now: now))
+        #expect(TaskBoardActivityPolicy.isVisibleByDefault(task: recentCompleted, sessions: [], now: now))
+        #expect(!TaskBoardActivityPolicy.isVisibleByDefault(task: archivedTask, sessions: [], now: now))
+    }
+
+    @Test("a recent task session keeps its historical task project discoverable")
+    func recentSessionKeepsProjectVisible() {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let old = now.addingTimeInterval(-TaskBoardActivityPolicy.recentActivityInterval - 1)
+        let task = makeTask(id: "history-task", projectId: "recent-project", status: "completed", updatedAt: old)
+        let session = StoredTaskSession(
+            id: "session-history",
+            codexThreadId: "thread-history",
+            projectId: "recent-project",
+            taskId: task.id,
+            role: "implementation",
+            status: "completed",
+            title: "最近补充证据",
+            workspace: "/tmp/recent-project",
+            deepLink: "codex://threads/thread-history",
+            summary: nil,
+            lastEventAt: now.addingTimeInterval(-60),
+            relation: "execution",
+            isPrimary: true
+        )
+
+        #expect(TaskBoardActivityPolicy.isVisibleByDefault(task: task, sessions: [session], now: now))
+        #expect(TaskBoardActivityPolicy.activeProjectIDs(tasks: [task], sessions: [session], now: now) == ["recent-project"])
+    }
+
     @Test("legacy imported planning tasks are reclassified")
     func legacyImportedPlanningTasksAreReclassified() throws {
         let directory = FileManager.default.temporaryDirectory
@@ -88,6 +142,23 @@ struct TaskBoardStatusTests {
             return nil
         }
         return String(cString: value)
+    }
+
+    private func makeTask(id: String, projectId: String, status: String, updatedAt: Date) -> StoredTask {
+        StoredTask(
+            id: id,
+            projectId: projectId,
+            projectName: projectId,
+            title: id,
+            goal: "验证看板展示",
+            status: status,
+            priority: "normal",
+            acceptanceCriteria: [],
+            result: nil,
+            nextAction: nil,
+            updatedAt: updatedAt,
+            sessionCount: 0
+        )
     }
 }
 
